@@ -9,6 +9,8 @@ import { apiError, findMetaTemplate, getMetaMedia, getMetaTemplatePage, sendWhat
 import { mediaFormats } from '../../shared/media.js';
 import { buildTemplateComponents, templatePreview } from '../../shared/templates.js';
 import { queueInboundAutomation } from '../services/outboundQueue.js';
+import { linkCommand, redactLink } from '../services/studyHelp.js';
+import { isStudySender, queueStudyHelp, studyEnabled } from '../services/studyHelpQueue.js';
 
 const emit = (req, event, data) => req.app.get('io')?.emit(event, data);
 const cleanPhone = (phone) => {
@@ -55,7 +57,7 @@ export async function getConversations(req, res) {
             { $sort: { 'lastMessage.timestamp': -1 } }
         ]);
         const aliases = partners.flatMap(({ _id }) => _id ? [_id, `+${_id}`] : []);
-        const contacts = await Contact.find({ phone: { $in: aliases } }).select('phone name avatarUrl about tags assignee').lean();
+        const contacts = await Contact.find({ phone: { $in: aliases } }).select('phone name avatarUrl about tags assignee supportState studyInboundAt').lean();
         const byPhone = new Map(contacts.map(contact => [cleanPhone(contact.phone), contact]));
         res.json(partners.filter(row => row._id).map(({ _id: phone, profile, ...row }) => ({
             ...row,
@@ -64,7 +66,9 @@ export async function getConversations(req, res) {
             avatarUrl: byPhone.get(phone)?.avatarUrl || '',
             about: byPhone.get(phone)?.about || '',
             tags: byPhone.get(phone)?.tags || [],
-            assignee: byPhone.get(phone)?.assignee || ''
+            assignee: byPhone.get(phone)?.assignee || '',
+            supportState: byPhone.get(phone)?.supportState || (byPhone.get(phone)?.tags?.includes('needs-agent') ? 'needs_reply' : 'bot'),
+            studyInboundAt: byPhone.get(phone)?.studyInboundAt
         })));
     } catch (error) {
         fail(res, error, 'Failed to load inbox.');
@@ -260,14 +264,14 @@ function normalizeMetaMessage(message, value) {
     const known = [...mediaTypes, 'text', 'reaction', 'location', 'contacts', 'interactive', 'system'];
     const type = message.type === 'button' ? 'interactive' : known.includes(message.type) ? message.type : 'unsupported';
     const text = payload.body || payload.caption || payload.text || payload.emoji ||
-        payload.button_reply?.title || payload.list_reply?.title || payload.nfm_reply?.body ||
+        payload.button_reply?.title || payload.list_reply?.title || (payload.type === 'nfm_reply' ? 'Study Help selection' : '') ||
         payload.name || (type === 'location' && payload.latitude != null ? `${payload.latitude}, ${payload.longitude}` : '');
     const time = Number(message.timestamp) * 1000;
     return {
         from: cleanPhone(from),
         to: value.metadata?.phone_number_id || 'me',
         senderName: value.contacts?.find(contact => contact.wa_id === from || contact.user_id === from)?.profile?.name || '',
-        text: text || '',
+        text: redactLink(text),
         type,
         mediaId: media ? payload.id : undefined,
         filename: media ? payload.filename : undefined,
@@ -304,13 +308,21 @@ export async function handleWebhook(req, res) {
                         const incoming = normalizeMetaMessage(message, value);
                         await insertIncoming(req, incoming);
                         if (!incoming.messageId || !/^\d{8,15}$/.test(incoming.from)) continue;
+                        const verifiedStudy = isStudySender(req, change, message);
                         try {
                             await Contact.updateOne({ phone: incoming.from }, {
-                                $setOnInsert: { name: incoming.senderName || '' }
+                                $setOnInsert: { name: incoming.senderName || '' },
+                                ...(verifiedStudy ? { $max: { studyInboundAt: incoming.timestamp } } : {})
                             }, { upsert: true, timestamps: false });
                         } catch (error) {
                             if (error.code !== 11000) throw error;
                         }
+                        if (linkCommand(message.text?.body)) {
+                            if (verifiedStudy) await queueStudyHelp(req, change, message, incoming);
+                            continue;
+                        }
+                        if (verifiedStudy && await queueStudyHelp(req, change, message, incoming)) continue;
+                        if (studyEnabled() && !verifiedStudy && incoming.to === process.env.PHONE_NUMBER_ID?.trim()) continue;
                         await queueInboundAutomation(req, incoming);
                     }
                 }
@@ -323,7 +335,7 @@ export async function handleWebhook(req, res) {
         const from = cleanPhone(body.from || body.sender || body.phone);
         const message = await insertIncoming(req, {
             from, to: body.to || 'me', senderName: body.senderName || body.name || '',
-            text: body.text || body.message || '',
+            text: redactLink(body.text || body.message || ''),
             mediaUrl: /^https?:\/\//i.test(mediaUrl) || mediaUrl.startsWith('/uploads/') ? mediaUrl : '',
             type: body.type || (mediaUrl ? 'image' : 'text'),
             messageId: body.messageId || body.id || randomUUID()

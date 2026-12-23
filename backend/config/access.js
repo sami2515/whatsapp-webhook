@@ -44,7 +44,10 @@ export function verifyWebhook(req, res, next) {
             return res.status(503).json({ error: 'Configure the Meta app secret.' });
         }
         const signature = createHmac('sha256', secret).update(req.rawBody || Buffer.alloc(0)).digest('hex');
-        if (matches(req.get('x-hub-signature-256'), `sha256=${signature}`)) return next();
+        if (matches(req.get('x-hub-signature-256'), `sha256=${signature}`)) {
+            req.verifiedMetaWebhook = true;
+            return next();
+        }
     } else {
         const token = process.env.FORWARDER_TOKEN;
         const developmentForwarder = !token && !process.env.META_APP_SECRET && development();

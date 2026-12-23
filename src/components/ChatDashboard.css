@@ -226,3 +226,36 @@
   .business-grid { grid-template-columns: minmax(0, 1fr); }
   .bubble { max-width: 92%; }
 }
+
+.support-badge {
+  display: inline-block;
+  width: fit-content;
+  border-radius: 9px;
+  padding: 2px 7px;
+  background: #e7ece9;
+  color: #334c41;
+  font-size: 11px;
+  font-weight: 700;
+}
+.support-badge.needs_reply { background: #fff0cc; color: #6a4200; }
+.support-badge.agent { background: #e2eefc; color: #173d70; }
+.support-badge.resolved { background: #dcf3e4; color: #174e36; }
+.support-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; }
+.service-window { color: var(--muted); }
+.inbox-filters { flex-wrap: wrap; }
+@media (prefers-color-scheme: dark) {
+  .workspace { --ink: #e3eee8; --muted: #adcbc0; --line: #3d5950; --brand: #8bdfc3; --brand-hover: #226b57; --ground: #15251f; }
+  .workspace :is(.workspace-header, .inbox-pane, .thread-header, .composer, .contact-panel, .workspace-modal, .bubble, .template-card, .business-card, .workspace input:not([type=file]), .workspace select, .workspace textarea) { background: #1f312a; color: var(--ink); }
+  .workspace .primary { background: #176950; color: #fff; }
+  .workspace .primary:hover:not(:disabled) { background: #226b57; }
+  .workspace .secondary { background: #203e33; border-color: #537669; }
+  .workspace .secondary:hover:not(:disabled), .workspace .text-button:hover, .workspace .icon-button:hover { background: #2a4e41; }
+  .workspace .inbox-filters button { background: transparent; }
+  .workspace .inbox-filters button[aria-pressed=true], .workspace .conversation-item.active, .workspace .conversation-item:hover { background: #28483b; border-color: #416a59; }
+  .workspace .outgoing .bubble, .workspace .template-preview { background: #214c3c; border-color: #49745f; }
+  .workspace .date-divider span { background: #2d463a; }
+  .workspace .unread { color: #102b21; }
+  .workspace .delivery.read { color: #a9dfff; }
+  .workspace .delivery.failed, .workspace .delivery-error { color: #ffb6ae; }
+  .workspace :focus-visible { outline-color: #a2e7d0; }
+}

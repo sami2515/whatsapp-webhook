@@ -43,6 +43,8 @@ export const getChatHistory = (phone, before, signal) => response(api.get(`/mess
     params: { before, limit: 45 }, signal
 }));
 export const markChatRead = (phone, through, signal) => api.post(`/conversations/${encodeURIComponent(phone)}/read`, { through }, { signal });
+export const updateSupportState = (phone, action) =>
+    response(api.post(`/conversations/${encodeURIComponent(phone)}/support`, { action }));
 export const getMessageMedia = (id, signal) => response(api.get(`/media/${id}`, { signal, responseType: 'blob' }));
 export const sendTextMessage = (to, text) => response(api.post('/messages', { to, text }));
 export const sendMediaMessage = (to, file, text) => {

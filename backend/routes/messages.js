@@ -2,7 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import { requireDashboard, requireManagement, verifyWebhook } from '../config/access.js';
 import { businessOverview, reviseTemplate, saveBusinessProfile, submitTemplate } from '../controllers/businessController.js';
-import { addContactNote, getContactDetails, listContacts, saveContactDetails } from '../controllers/contactController.js';
+import { addContactNote, getContactDetails, listContacts, saveContactDetails, updateSupportState } from '../controllers/contactController.js';
 import { changeCampaign, createCampaign, listCampaigns, listRules, saveRule } from '../controllers/outboundController.js';
 import { mediaFormats } from '../../shared/media.js';
 import {
@@ -45,6 +45,7 @@ router.get('/conversations', requireDashboard, getConversations);
 // Messages for a specific contact
 router.get('/messages/:phone', requireDashboard, getMessagesForContact);
 router.post('/conversations/:phone/read', requireDashboard, markConversationRead);
+router.post('/conversations/:phone/support', requireManagement, updateSupportState);
 router.get('/media/:id', requireDashboard, getMessageMedia);
 router.get('/templates', requireDashboard, getTemplates);
 router.post('/templates/send', requireDashboard, upload.single('image'), sendTemplate);

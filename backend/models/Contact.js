@@ -34,10 +34,20 @@ const contactSchema = new mongoose.Schema({
     consentSource: String,
     consentAt: Date,
     handoffRequestedAt: Date,
+    supportState: { type: String, enum: ['bot', 'needs_reply', 'agent', 'paused', 'resolved'] },
+    supportUpdatedAt: Date,
+    supportRevision: String,
+    handoffMessageId: String,
+    studyInboundAt: Date,
+    studyContext: {
+        subject: String, exam: String, kind: String, position: Number, expiresAt: Date, at: Date
+    },
     notes: [{ text: String, createdAt: Date }]
 }, {
     timestamps: true
 });
+
+contactSchema.index({ 'studyContext.expiresAt': 1 }, { sparse: true });
 
 const Contact = mongoose.model('Contact', contactSchema);
 

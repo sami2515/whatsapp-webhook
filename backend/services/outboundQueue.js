@@ -7,6 +7,7 @@ import Plan from '../models/OutboundPlan.js';
 import Rule from '../models/AutomationRule.js';
 import { apiError, findMetaTemplate, sendWhatsAppMessage } from './metaWhatsApp.js';
 import { buildTemplateComponents, templatePreview } from '../../shared/templates.js';
+import { contactIsPaused, processStudyReply, studyEnabled } from './studyHelpQueue.js';
 
 const day = 86400000;
 const optOutWords = new Set(['stop', 'unsubscribe', 'opt out', 'opt-out']);
@@ -79,8 +80,8 @@ export async function queueInboundAutomation(req, message) {
     }
     if (message.type !== 'text' || !workerEnabled() || message.timestamp.getTime() < Date.now() - 5 * 60000) return;
 
-    const contact = await Contact.findOne({ phone: message.from }).select('consent tags').lean();
-    if (contact?.consent === 'opted_out' || contact?.tags?.includes('needs-agent')) return;
+    const contact = await Contact.findOne({ phone: message.from }).select('consent tags supportState').lean();
+    if (contact?.consent === 'opted_out' || contactIsPaused(contact)) return;
     const rules = await Rule.find({ enabled: true, $or: [{ mode: 'keyword', keyword }, { mode: 'away' }] }).sort({ _id: 1 }).lean();
     const rule = rules.find(item => item.mode === 'keyword') || rules.find(item => isAway(item, message.timestamp));
     if (!rule) return;
@@ -97,8 +98,10 @@ export async function queueInboundAutomation(req, message) {
 }
 
 async function handleJob(plan, recipient, io) {
+    if (plan.kind === 'study_help') return processStudyReply(plan, recipient, io, saveWorkerMessage);
     const phone = recipient.phone;
-    const { consent, tags } = await Contact.findOne({ phone }).select('consent tags').lean() || {};
+    const contact = await Contact.findOne({ phone }).select('consent tags supportState').lean();
+    const consent = contact?.consent;
     let payload;
     let fields;
     if (plan.kind === 'campaign') {
@@ -110,7 +113,7 @@ async function handleJob(plan, recipient, io) {
         fields = { type: 'template', text: preview, templateName: template.name };
     } else {
         const current = await Rule.findOne({ _id: plan.ruleId, enabled: true, updatedAt: plan.ruleVersion }).lean();
-        if (!current || consent === 'opted_out' || tags?.includes('needs-agent')) {
+        if (!current || consent === 'opted_out' || contactIsPaused(contact)) {
             return { state: 'skipped', error: 'Automation is disabled for this rule or contact.' };
         }
         payload = { text: plan.text };
@@ -125,7 +128,10 @@ async function handleJob(plan, recipient, io) {
     if (plan.kind === 'campaign' && !await Contact.exists({ phone, consent: 'opted_in' })) {
         return { state: 'skipped', error: 'Contact withdrew campaign consent.' };
     }
-    if (plan.kind === 'automation' && await Contact.exists({ phone, $or: [{ consent: 'opted_out' }, { tags: 'needs-agent' }] })) {
+    if (plan.kind === 'automation' && await Contact.exists({
+        phone, $or: [{ consent: 'opted_out' }, { tags: 'needs-agent' },
+            { supportState: { $in: ['needs_reply', 'agent', 'paused', 'resolved'] } }]
+    })) {
         return { state: 'skipped', error: 'Contact opted out or requested a person.' };
     }
 
@@ -168,11 +174,14 @@ export async function processOutboundQueue(io, now = new Date()) {
     }, { arrayFilters: [{ 'queued.state': 'queued' }] });
 
     const claimId = randomUUID();
-    const plan = await Plan.findOneAndUpdate({
+    const ready = {
         state: 'scheduled', runAt: { $lte: now }, expiresAt: { $gt: now }, 'recipients.state': 'queued'
-    }, { $set: {
+    };
+    const claim = kind => Plan.findOneAndUpdate({ ...ready, ...kind }, { $set: {
         'recipients.$.state': 'sending', 'recipients.$.claimId': claimId, 'recipients.$.claimedAt': now
     } }, { new: true, sort: { runAt: 1, _id: 1 } }).lean();
+    const study = studyEnabled() ? await claim({ kind: 'study_help' }) : null;
+    const plan = study || await claim({ kind: { $ne: 'study_help' } });
     if (plan) {
         const recipient = plan.recipients.find(job => job.claimId === claimId);
         let result;
@@ -180,7 +189,10 @@ export async function processOutboundQueue(io, now = new Date()) {
         catch (error) { result = { state: 'failed', error: error.status ? error.message : 'Campaign preparation failed.' }; }
         const fields = Object.fromEntries(Object.entries(result).map(([key, value]) => [`recipients.$.${key}`, value]));
         await Plan.updateOne({ _id: plan._id, recipients: { $elemMatch: { claimId, state: 'sending' } } }, {
-            $set: fields, $unset: { 'recipients.$.claimId': '', 'recipients.$.claimedAt': '' }
+            $set: fields, $unset: {
+                'recipients.$.claimId': '', 'recipients.$.claimedAt': '',
+                ...(plan.kind === 'study_help' && result.state !== 'queued' ? { 'study.query': '' } : {})
+            }
         });
     }
     await Plan.updateMany({
@@ -191,10 +203,21 @@ export async function processOutboundQueue(io, now = new Date()) {
 export function startOutboundWorker(io) {
     if (!workerEnabled()) return;
     let running = false;
+    let lastCleanup = 0;
     const timer = setInterval(async () => {
         if (running) return;
         running = true;
-        try { await processOutboundQueue(io); }
+        try {
+            await processOutboundQueue(io);
+            const now = Date.now();
+            if (mongoose.connection.readyState === 1 && now - lastCleanup >= 60000) {
+                await Contact.updateMany({ 'studyContext.expiresAt': { $lte: new Date(now) } }, { $unset: { studyContext: '' } });
+                await Plan.updateMany({
+                    kind: 'study_help', state: 'completed', 'study.query': { $exists: true }
+                }, { $unset: { 'study.query': '' } });
+                lastCleanup = now;
+            }
+        }
         catch (error) { console.error('[Outbound worker]', error.name); }
         finally { running = false; }
     }, 3000);

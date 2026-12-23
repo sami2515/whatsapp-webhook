@@ -27,6 +27,7 @@ async function graphRequest(options) {
             const details = meta.error_data?.details || meta.message || 'Meta rejected the request.';
             const error = apiError(502, `${details}${meta.code ? ` (Meta ${meta.code})` : ''}`);
             error.metaRejected = err.response.status < 500;
+            error.metaCode = meta.code;
             throw error;
         }
         throw apiError(502, 'Meta did not return a usable response. Check the conversation before retrying a send.');
@@ -39,7 +40,7 @@ function senderId() {
     return phoneNumberId;
 }
 
-export const sendWhatsAppMessage = async ({ to, text, mediaId, mediaType = 'image', filename, template }) => {
+export const sendWhatsAppMessage = async ({ to, text, mediaId, mediaType = 'image', filename, template, interactive }) => {
     const phoneNumberId = senderId();
 
     const recipient = String(to || '').replace(/\D/g, '');
@@ -49,7 +50,7 @@ export const sendWhatsAppMessage = async ({ to, text, mediaId, mediaType = 'imag
         throw error;
     }
 
-    const content = template ? { template } : mediaId
+    const content = interactive ? { interactive } : template ? { template } : mediaId
         ? { [mediaType]: {
             id: mediaId,
             ...(text && mediaType !== 'audio' ? { caption: text } : {}),

@@ -11,7 +11,7 @@ const recipient = new mongoose.Schema({
 });
 
 const plan = new mongoose.Schema({
-    kind: { type: String, enum: ['campaign', 'automation'], required: true },
+    kind: { type: String, enum: ['campaign', 'automation', 'study_help'], required: true },
     name: String,
     state: { type: String, enum: ['draft', 'scheduled', 'paused', 'completed', 'canceled'], required: true },
     runAt: Date,
@@ -25,6 +25,13 @@ const plan = new mongoose.Schema({
     sourceEvent: { type: String, unique: true, sparse: true },
     ruleId: mongoose.Schema.Types.ObjectId,
     ruleVersion: Date,
+    study: {
+        action: String,
+        query: String,
+        locale: String,
+        revision: String,
+        receivedAt: Date
+    },
     recipients: [recipient]
 }, { timestamps: true });
 

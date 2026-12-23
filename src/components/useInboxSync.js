@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, getChatHistory, getConversations, markChatRead, socket } from '../services/whatsapp';
 
-const inboxEvents = ['new_message', 'message_status', 'message_deleted', 'conversation_read', 'conversation_updated'];
+const inboxEvents = ['new_message', 'message_status', 'message_deleted', 'conversation_read', 'conversation_updated', 'contact_updated'];
 const messageEvents = ['new_message', 'message_status', 'message_deleted'];
 const isVisible = () => document.visibilityState === 'visible';
 

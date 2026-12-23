@@ -1,4 +1,5 @@
 import Contact from '../models/Contact.js';
+import { randomUUID } from 'node:crypto';
 import { apiError } from '../services/metaWhatsApp.js';
 
 function validPhone(value) {
@@ -81,6 +82,25 @@ export async function addContactNote(req, res) {
         }, { upsert: true, new: true, setDefaultsOnInsert: false });
         req.app.get('io')?.emit('contact_updated', { phone });
         res.status(201).json(contact.notes);
+    } catch (error) {
+        report(res, error);
+    }
+}
+
+export async function updateSupportState(req, res) {
+    try {
+        const phone = validPhone(req.params.phone);
+        const states = { takeover: 'agent', pause: 'paused', resume: 'bot', resolve: 'resolved' };
+        const action = req.body.action;
+        if (typeof action !== 'string' || !Object.hasOwn(states, action)) throw apiError(400, 'Choose a support action.');
+        const supportState = states[action];
+        const updated = await Contact.findOneAndUpdate({ phone }, {
+            $set: { supportState, supportUpdatedAt: new Date(), supportRevision: randomUUID() },
+            $unset: { studyContext: '', handoffMessageId: '' },
+            $pull: { tags: 'needs-agent' }
+        }, { upsert: true, new: true, setDefaultsOnInsert: false }).select('supportState').lean();
+        req.app.get('io')?.emit('conversation_updated', { phone });
+        res.json({ supportState: updated.supportState });
     } catch (error) {
         report(res, error);
     }

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   canConnectLive, deleteLocalMessage, errorText, getMessageMedia, mediaLink,
-  saveContact, sendMediaMessage, sendTextMessage, socket
+  saveContact, sendMediaMessage, sendTextMessage, socket, updateSupportState
 } from '../services/whatsapp';
 import { TemplateComposer, TemplateLibrary } from './TemplateLibrary';
 import { BusinessWorkspace, TemplateEditor, TemplateRevision } from './BusinessWorkspace';
@@ -20,6 +20,7 @@ const typeLabels = {
 const statusLabels = {
   sent: ['✓', 'Accepted by Meta'], delivered: ['✓✓', 'Delivered'], read: ['✓✓', 'Read'], failed: ['!', 'Delivery failed']
 };
+const supportLabels = { needs_reply: 'Needs reply', agent: 'Agent handling', paused: 'Bot paused', resolved: 'Resolved' };
 const date = value => value ? new Date(value) : null;
 const time = value => date(value)?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) || '';
 const day = value => date(value)?.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) || '';
@@ -120,6 +121,8 @@ function Conversation({ contact, onBack, onTemplates, onRead, onContactChange, o
   const [name, setName] = useState('');
   const [remove, setRemove] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportFeedback, setSupportFeedback] = useState('');
   const scroll = useRef(null);
   const fileInput = useRef(null);
   const followBottom = useRef(true);
@@ -189,6 +192,28 @@ function Conversation({ contact, onBack, onTemplates, onRead, onContactChange, o
   const latestIncoming = history.messages.findLast(message => message.direction === 'incoming')?.timestamp || contact.lastIncomingAt;
   const lastInbound = date(latestIncoming);
   const windowClosed = lastInbound && history.syncedAt - lastInbound.getTime() >= 86400000;
+  const verifiedInbound = date(contact.studyInboundAt);
+  const serviceEnds = verifiedInbound ? new Date(verifiedInbound.getTime() + 86400000) : null;
+  const windowLabel = serviceEnds && history.syncedAt
+    ? (serviceEnds.getTime() > history.syncedAt ? `Service window open until ${day(serviceEnds)} · ${time(serviceEnds)}` : 'Service window closed')
+    : 'Verified service window unavailable';
+  const supportState = contact.supportState || 'bot';
+
+  async function setSupport(action) {
+    setSupportBusy(true);
+    setSupportFeedback('');
+    setActionError('');
+    try {
+      const result = await updateSupportState(phone, action);
+      setSupportFeedback(result.supportState === 'bot' ? 'Bot mode resumed for new inbound messages.' : supportLabels[result.supportState]);
+      onRead();
+    } catch (error) {
+      setActionError(errorText(error, 'Could not update support status.'));
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
   const audio = image && mediaFormats[image.type]?.type === 'audio';
 
   return <div className={`thread-layout ${details ? 'with-details' : ''}`}>
@@ -196,7 +221,9 @@ function Conversation({ contact, onBack, onTemplates, onRead, onContactChange, o
       <header className="thread-header">
         <button className="icon-button mobile-back" onClick={onBack} aria-label="Back to inbox">‹</button>
         <Avatar contact={contact} />
-        <div><h2>{label(contact)}</h2><p>{phone}</p></div>
+        <div><h2>{label(contact)}</h2><p>{phone}</p>
+          {supportLabels[supportState] && <span className={`support-badge ${supportState}`}>{supportLabels[supportState]}</span>}
+        </div>
         <button className="secondary detail-toggle" onClick={() => setDetails(value => !value)} aria-expanded={details}>Contact</button>
       </header>
       <div className="thread-body" ref={scroll} onScroll={() => {
@@ -237,6 +264,14 @@ function Conversation({ contact, onBack, onTemplates, onRead, onContactChange, o
       <form className="composer" onSubmit={send}>
         {windowClosed && <div className="notice">The 24-hour reply window is closed. <button className="text-button" type="button" onClick={onTemplates}>Choose a template</button></div>}
         {actionError && <div className="notice error" role="alert">{actionError}</div>}
+        <div className="support-controls" role="group" aria-label="Support controls">
+          <span className="service-window">{windowLabel}</span>
+          {supportState !== 'agent' && <button type="button" className="text-button" disabled={supportBusy} onClick={() => setSupport('takeover')}>Take over</button>}
+          {supportState === 'bot' ? <button type="button" className="text-button" disabled={supportBusy} onClick={() => setSupport('pause')}>Pause bot</button> :
+            <button type="button" className="text-button" disabled={supportBusy} onClick={() => setSupport('resume')}>Resume bot</button>}
+          {supportState !== 'bot' && supportState !== 'resolved' && <button type="button" className="text-button" disabled={supportBusy} onClick={() => setSupport('resolve')}>Resolve</button>}
+        </div>
+        {supportFeedback && <p className="notice" role="status">{supportFeedback}</p>}
         {image && <SelectedAttachment key={`${image.name}:${image.lastModified}`} file={image} sending={sending} onRemove={() => setImage(null)} />}
         {audio && draft.trim() && <div className="notice">Audio has no caption. Remove the draft text or send it as a separate reply.</div>}
         <textarea aria-label="Reply" placeholder="Write a reply…" value={draft} disabled={sending} maxLength={4096}
@@ -326,6 +361,7 @@ export default function ChatDashboard({ onLogout }) {
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [needsReplyOnly, setNeedsReplyOnly] = useState(false);
   const [live, setLive] = useState(false);
   const [dialog, setDialog] = useState(null);
   const [templateNotice, setTemplateNotice] = useState('');
@@ -350,8 +386,9 @@ export default function ChatDashboard({ onLogout }) {
   }, []);
 
   const unread = inbox.rows.filter(row => row.unreadCount > 0).length;
-  const visible = inbox.rows.filter(row => (!unreadOnly || row.unreadCount) &&
+  const visible = inbox.rows.filter(row => (!unreadOnly || row.unreadCount) && (!needsReplyOnly || row.supportState === 'needs_reply') &&
     `${row.phone} ${label(row)} ${summary(row.lastMessage)} ${(row.tags || []).join(' ')} ${row.assignee || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const needsReplyCount = inbox.rows.filter(row => row.supportState === 'needs_reply').length;
   const syncLabel = inbox.error ? (inbox.syncedAt ? 'Sync delayed' : 'API unavailable') : live ? 'Live sync' : inbox.syncedAt ? 'Auto refresh' : 'Connecting';
 
   function open(contact) {
@@ -388,14 +425,21 @@ export default function ChatDashboard({ onLogout }) {
           <div className="inbox-controls">
             <div className="inbox-title"><h1>Inbox</h1><button className="primary" onClick={() => setDialog({ kind: 'new' })}>+ New chat</button></div>
             <input className="inbox-search" aria-label="Search conversations" placeholder="Search conversations…" value={query} onChange={event => setQuery(event.target.value)} />
-            <div className="inbox-filters"><button aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>All</button><button aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>Unread {unread || ''}</button></div>
+            <div className="inbox-filters">
+              <button aria-pressed={!unreadOnly && !needsReplyOnly} onClick={() => { setUnreadOnly(false); setNeedsReplyOnly(false); }}>All</button>
+              <button aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(true); setNeedsReplyOnly(false); }}>Unread {unread || ''}</button>
+              <button aria-pressed={needsReplyOnly} onClick={() => { setUnreadOnly(false); setNeedsReplyOnly(true); }}>Needs reply {needsReplyCount || ''}</button>
+            </div>
           </div>
           {inbox.error && <div className="notice error" role="alert">{inbox.error} <button className="text-button" onClick={inbox.refresh}>Retry</button></div>}
           <div className="conversation-list">
             {!visible.length && !inbox.error && <p className="notice">{inbox.loading ? 'Loading inbox…' : 'No conversations found.'}</p>}
             {visible.map(contact => <button key={contact.phone} className={`conversation-item ${active?.phone === contact.phone ? 'active' : ''}`} onClick={() => open(contact)}>
               <Avatar contact={contact} />
-              <span className="conversation-copy"><strong>{label(contact)}</strong><span>{contact.lastMessage?.direction === 'outgoing' && <Delivery message={contact.lastMessage} />} {summary(contact.lastMessage)}</span></span>
+              <span className="conversation-copy"><strong>{label(contact)}</strong>
+                {supportLabels[contact.supportState] && <span className={`support-badge ${contact.supportState}`}>{supportLabels[contact.supportState]}</span>}
+                <span>{contact.lastMessage?.direction === 'outgoing' && <Delivery message={contact.lastMessage} />} {summary(contact.lastMessage)}</span>
+              </span>
               <span className="conversation-right"><time>{time(contact.lastMessage?.timestamp)}</time>{contact.unreadCount > 0 && <span className="unread">{contact.unreadCount}</span>}</span>
             </button>)}
           </div>

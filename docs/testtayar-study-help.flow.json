@@ -1,0 +1,45 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "STUDY_HELP",
+      "title": "TestTayar Study Help",
+      "terminal": true,
+      "success": true,
+      "data": {},
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "label": "How can we help?",
+                "name": "choice",
+                "required": true,
+                "data-source": [
+                  { "id": "find", "title": "Find MCQs or past papers" },
+                  { "id": "current_affairs", "title": "Latest Current Affairs" },
+                  { "id": "progress_menu", "title": "My progress & certificates" },
+                  { "id": "account", "title": "Login & account help" },
+                  { "id": "app", "title": "Get the Android app" },
+                  { "id": "handoff", "title": "Talk to support" }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Continue in chat",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": { "choice": "${form.choice}" }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
