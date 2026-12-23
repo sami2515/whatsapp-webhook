@@ -16,7 +16,7 @@ Install backend dependencies with `cd backend && npm install`. Copy `backend/.en
 - `NODE_ENV=production`, `DASHBOARD_PASSWORD` and `DASHBOARD_ORIGINS`: protect the API and Socket.io on the VPS. Set the backend password before rollout and list the allowed frontend origins as comma separated HTTPS origins, with no trailing slash. Server protection is on by default. Set `NODE_ENV=development` only for local development. Business management endpoints require the backend password in all environments. Vercel Password Protection remains the separate deployment gate. Remove any legacy `VITE_DASHBOARD_PASSWORD` from the frontend build configuration.
 - `META_APP_SECRET`: required in production to verify Meta webhook signatures. If you use a custom forwarder, set `FORWARDER_TOKEN` and have that client send it as `X-Forwarder-Token`.
 
-Start the API with `npm start` from `backend/`. Keep the Meta token on the backend. For the Meta settings listed above, the token, sender ID, messaging account ID and Graph API version in `backend/.env` take precedence over stale PM2 environment values if present.
+Start the API with `npm start` from `backend/`. Keep the Meta token on the backend. When defined in `backend/.env`, the dashboard password, Meta token, sender ID, messaging account ID and Graph API version take precedence over stale PM2 environment values.
 
 ## Frontend configuration
 
