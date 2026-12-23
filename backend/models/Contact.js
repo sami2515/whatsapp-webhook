@@ -40,7 +40,7 @@ const contactSchema = new mongoose.Schema({
     handoffMessageId: String,
     studyInboundAt: Date,
     studyContext: {
-        subject: String, exam: String, kind: String, position: Number, expiresAt: Date, at: Date
+        subject: String, exam: String, kind: String, lookup: String, position: Number, expiresAt: Date, at: Date
     },
     notes: [{ text: String, createdAt: Date }]
 }, {

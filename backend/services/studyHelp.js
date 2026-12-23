@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { callBridge, testTayarUrl } from './testTayarBridge.js';
+import { callBridge, getStudyQuestions, testTayarUrl } from './testTayarBridge.js';
 
 const home = 'https://testtayar.pk';
 const profile = home + '/profile';
@@ -14,14 +14,37 @@ export const studyOptions = [
     ['handoff', 'Talk to support', 'Get help from the TestTayar team']
 ];
 const optionIds = new Set(studyOptions.map(([id]) => id));
+const replyActions = {
+    tt_menu: { action: 'menu' },
+    tt_next: { action: 'navigate', query: 'next' },
+    tt_previous: { action: 'navigate', query: 'previous' }
+};
+const mainMenu = ['tt_menu', 'Main Menu'];
+function replyButtons(text, buttons) {
+    return { type: 'button', body: { text }, action: {
+        buttons: buttons.map(([id, title]) => ({ type: 'reply', reply: { id, title } }))
+    } };
+}
+function urlButton(text, label, url) {
+    return { type: 'cta_url', body: { text }, action: {
+        name: 'cta_url', parameters: { display_text: label, url }
+    } };
+}
+function withButtons(text, buttons = [mainMenu]) {
+    const fallback = buttons.map(([, title]) => title).join(' / ');
+    return { text: text + '\n\n' + 'Reply ' + fallback, interactiveChoices: [replyButtons(text, buttons)] };
+}
+function withUrl(text, label, url) {
+    return { text: text + '\n\n' + url, interactiveChoices: [urlButton(text, label, url)] };
+}
 const subjects = [
     [/\b(?:computer(?: science| knowledge)?|computers|it)\b/i, 'Computer'],
     [/\benglish\b/i, 'English'], [/\b(?:maths?|mathematics)\b/i, 'Mathematics'],
     [/\bpakistan studies\b/i, 'Pakistan Studies'], [/\b(?:islamic studies|islamiat|islamiyat)\b/i, 'Islamic Studies'],
     [/\b(?:general knowledge|gk)\b/i, 'General Knowledge'], [/\b(?:urdu|science|physics|chemistry|biology)\b/i, null]
 ];
-const examPattern = /\b(?:WAPDA|FPSC|PPSC|SPSC|KPPSC|BPSC|NTS|CSS|PMS|ETEA|SPSC|PTS|FIA|ASF|NADRA|ISSB|HEC|MDCAT|ECAT|Police)\b/i;
-const localeOf = text => /\b(?:meri|mera|mere|mujhe|sirf|wale|wali|taza|taaza|chahiye|kya|kese|kaise|hain|bhejo|dikhao|salam|assalam|nahi|karo|batao|karna|kholo|dijiye|walay|madad|agla|pichla)\b/i.test(text) ? 'ur' : 'en';
+const examPattern = /\b(?:WAPDA|FPSC|PPSC|SPSC|KPPSC|BPSC|NTS|CSS|PMS|ETEA|SPSC|PTS|FIA|ASF|NADRA|ISSB|HEC|ECP|NAB|ANF|SIBA|Railways|MDCAT|ECAT|Police)\b/i;
+const localeOf = text => /\b(?:meri|mera|mere|mujhe|sirf|wale|wali|taza|taaza|chahiye|chia|chaiye|kro|krni|krna|kon|kaun|ap|aap|per|ky|ha|kya|kese|kaise|hain|bhejo|dikhao|salam|assalam|nahi|karo|batao|karna|kholo|dijiye|walay|madad|agla|pichla)\b/i.test(text) ? 'ur' : 'en';
 const textResult = (text, privateReply = false) => ({ text, privateReply });
 
 export function linkCommand(text) {
@@ -44,6 +67,10 @@ export function studyInput(message) {
     if (linkCommand(text)) return { action: 'verify', locale: 'en', code: linkCode(text) };
     if (message.type === 'interactive') {
         const payload = message.interactive;
+        if (payload?.type === 'button_reply') {
+            const id = payload.button_reply?.id;
+            return typeof id === 'string' && Object.hasOwn(replyActions, id) ? { ...replyActions[id], locale: 'en' } : null;
+        }
         let action = payload?.list_reply?.id;
         if (payload?.type === 'nfm_reply') {
             try { action = JSON.parse(payload.nfm_reply?.response_json || '{}').choice; }
@@ -62,7 +89,16 @@ export function studyInput(message) {
     if (/^(?:stop|unsubscribe|opt out|opt-out)$/i.test(query)) return result('opt_out');
     const byNumber = ['find', 'current_affairs', 'progress_menu', 'account', 'app', 'handoff'][Number(chosen) - 1];
     if (/^[1-6]$/.test(chosen)) return result(byNumber);
-    if (/^(?:hi|hello|hey|menu|start|help|study help|a(?:s+)?s?alam(?:[ -]o)?(?:[ -]alaikum)?|salam)[!. ]*$/i.test(query)) return result('menu');
+    if (/^[\p{P}\p{S}\s]+$/u.test(query) || /^(?:hi|hello|hey|(?:main |show |open )?menu|start|help|study help|a(?:s+)?s?alam(?:[ -]o)?(?:[ -]alaikum)?|salam)[!.? ]*$/i.test(query)) return result('menu');
+    if (/\b(?:who are you|(?:ap|aap|tum) (?:kon|kaun|koun) (?:ho|hain)|website .{0,35}(?:available|kya)|what (?:is|s) available|what can (?:i|you) do)\b/i.test(query)) return result('about');
+    if (/\b(?:notes?|pdfs?|handouts?|compendium|study material)\b/i.test(query) &&
+        !/\b(?:current affairs|download (?:the )?app)\b/i.test(query)) return result('notes');
+    if (/\b(?:app|apk|android|uptodown)\b/i.test(query) &&
+        /(?:^(?:app|apk|android|uptodown)$|\b(?:download|install|uptodown|kahan|chahiye|chia)\b|android app)/i.test(query)) return result('app');
+    const subject = findSubject(query);
+    if (subject && /\bmcqs?\b/i.test(query) && !/\b(?:paper|papers|current affairs)\b/i.test(query) && !examPattern.test(query)) {
+        return { ...result('sample_mcqs'), query: subject };
+    }
     if (/\b(?:certificate|certificates)\b/i.test(query)) return result('certificates');
     if (/\b(?:typing|wpm|accuracy|progress|streak|mistakes|latest quiz|my results|my attempts)\b/i.test(query) &&
         !/\b(?:practice|paper|papers|[mq]cqs|how to|syllabus)\b/i.test(query)) {
@@ -138,14 +174,17 @@ function findSubject(query) {
 }
 
 function searchState(query, previous, navigation) {
-    const followup = /\b(?:sirf|only|just|wale|wali|walay)\b/i.test(query) || /^(?:english|computer|urdu|maths?|mathematics)$/i.test(query);
+    const followup = Boolean(previous) && (/\b(?:sirf|only|just|wale|wali|walay)\b/i.test(query) || /^(?:english|computer|urdu|maths?|mathematics)$/i.test(query));
     const subject = findSubject(query) || ((followup || navigation) ? previous?.subject : '') || '';
     const exam = query.match(examPattern)?.[0]?.toUpperCase() || ((followup || navigation) ? previous?.exam : '') || '';
     const detectedKind = /\b(?:past papers?|paper)\b/i.test(query) ? 'past papers' :
         /\b(?:jobs?|vacanc(?:y|ies))\b/i.test(query) ? 'jobs' : 'MCQs';
     const kind = (followup || navigation) ? previous?.kind || detectedKind : detectedKind;
     const position = navigation ? Math.max(0, (previous?.position || 0) + (query === 'previous' ? -2 : 2)) : 0;
-    return { subject, exam, kind, position, lookup: followup || navigation ? [exam, subject, kind].filter(Boolean).join(' ') : query };
+    const cleaned = query.replace(/\b(?:search|kro|karo|kar|do|dikhao|bhejo|mujhe|ky|ke|ka|ki|chahiye|chia|please)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const lookup = navigation ? previous.lookup || [exam, subject, kind].filter(Boolean).join(' ')
+        : followup ? [exam, subject, kind].filter(Boolean).join(' ') : cleaned || query;
+    return { subject, exam, kind, position, lookup };
 }
 
 async function searchReply(action, query, previous, ur, bridge) {
@@ -154,16 +193,42 @@ async function searchReply(action, query, previous, ur, bridge) {
     const state = searchState(query, previous, navigation);
     const response = await bridge({ action: 'search', query: state.lookup });
     if (response.error || !Array.isArray(response.data?.items)) return textResult(unavailable(response.error, ur));
-    const items = response.data.items.slice(0, 5).filter(item => testTayarUrl(item?.url) && clean(item.title, 120));
-    if (!items.length) return textResult(ur ? `Match nahi mila. Kis exam ya subject ke papers chahiye? ${home}` :
-        `I couldn’t find a match. Which exam or subject should I try? ${home}`);
+    let items = response.data.items.filter(item => testTayarUrl(item?.url) && clean(item.title, 120));
+    if (state.exam && state.kind === 'past papers') {
+        const exam = state.exam.toLowerCase();
+        items = items.filter(item => new RegExp('\\b' + exam + '\\b', 'i').test(item.title + ' ' + new URL(item.url).pathname));
+    }
+    if (!items.length) return withButtons(ur ? 'Is search ka match nahi mila. Exam ya subject ka naam bhejein.' :
+        'No matching material. Try sending the exam or subject name.');
     const offset = Math.min(state.position, Math.floor((items.length - 1) / 2) * 2);
-    const lines = items.slice(offset, offset + 2).map(item =>
-        [clean(item.title, 120), clean(item.summary, 155), testTayarUrl(item.url)].filter(Boolean).join('\n'));
-    if (state.kind === 'jobs') lines.push(ur ? 'Deadline original notice se confirm karein.' : 'Confirm deadlines in the original notice linked by the guide.');
-    lines.push(offset + 2 < items.length ? (ur ? 'Aur results ke liye NEXT likhein.' : 'Reply NEXT for more results.') :
-        (ur ? 'Filter ke liye subject bhejein.' : 'Reply with a subject to narrow the search.'));
-    return { text: lines.join('\n\n'), context: { subject: state.subject, exam: state.exam, kind: state.kind, position: offset } };
+    const lines = items.slice(offset, offset + 2).map((item, i) =>
+        [(offset + i + 1) + '. ' + bold(item.title, 100), brief(item.summary, 125), testTayarUrl(item.url)].filter(Boolean).join('\n'));
+    if (state.kind === 'jobs') lines.push(ur ? 'Deadline original notice se confirm karein.' : 'Confirm the deadline in the original notice.');
+    const prefix = '*Search results* · ' + (offset + 1) + '–' + Math.min(offset + 2, items.length) + ' of ' + items.length;
+    const buttons = [...(offset > 0 ? [['tt_previous', 'Previous']] : []),
+        ...(offset + 2 < items.length ? [['tt_next', 'Next']] : []), mainMenu];
+    return { ...withButtons([prefix, ...lines].join('\n\n'), buttons),
+        context: { subject: state.subject, exam: state.exam, kind: state.kind, position: offset, lookup: state.lookup } };
+}
+
+const bold = (value, limit) => '*' + clean(value, limit).replace(/[*_~\n]/g, ' ') + '*';
+function brief(value, limit) {
+    const text = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+    if (text.length <= limit) return text;
+    const sentence = text.slice(0, limit).match(/^.*[.!?](?=\s|$)/)?.[0];
+    return sentence || text.slice(0, limit).replace(/\s+\S*$/, '') + '…';
+}
+function explanation(value) {
+    const text = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+    if (text.length <= 130) return text;
+    return text.slice(0, 130).match(/^.*[.!?](?=\s|$)/)?.[0] || '';
+}
+function questionList(questions) {
+    return questions.slice(0, 2).map((item, i) => [
+        (i + 1) + '. ' + bold(item.question, 185),
+        '*Answer:* ' + clean(item.answer, 90),
+        explanation(item.explanation)
+    ].filter(Boolean).join('\n'));
 }
 
 async function affairsReply(query, ur, bridge) {
@@ -173,14 +238,30 @@ async function affairsReply(query, ur, bridge) {
     const result = await bridge({ action: 'current_affairs', ...(month ? { month } : {}), ...(filter ? { query: filter } : {}) });
     if (result.error || !Array.isArray(result.data?.questions)) return textResult(unavailable(result.error, ur));
     const source = testTayarUrl(result.data.url) || home;
-    const questions = result.data.questions.slice(0, 3).filter(item => clean(item?.question, 180));
-    const lines = questions.map(item => {
-        const date = displayDate(item.eventDate) || displayDate(item.month);
-        return [clean(item.question, 180), clean(item.answer, 100), clean(item.explanation, 130), date].filter(Boolean).join('\n');
-    });
-    const checked = displayDate(result.data.checkedAt);
+    const questions = result.data.questions.filter(item => clean(item?.question, 180) && clean(item?.answer, 90));
+    const date = displayDate(questions[0]?.eventDate) || displayDate(questions[0]?.month) || displayDate(result.data.checkedAt);
+    const lines = questionList(questions);
     const empty = ur ? 'Is filter ke liye published sawal nahi mila.' : 'No published questions matched that filter.';
-    return textResult([...(lines.length ? lines : [empty]), checked ? `${ur ? 'Check kiya' : 'Checked'}: ${checked}` : '', source].filter(Boolean).join('\n\n'));
+    return withUrl(['*Latest Current Affairs*' + (date ? ' · ' + date : ''), ...(lines.length ? lines : [empty])].join('\n\n'),
+        'Practise more', source);
+}
+
+const subjectSlugs = {
+    Computer: 'computer', English: 'english', Mathematics: 'mathematics', 'Pakistan Studies': 'pakistan-studies',
+    'Islamic Studies': 'islamiat', 'General Knowledge': 'general-knowledge', urdu: 'urdu',
+    science: 'everyday-science', physics: 'physics', chemistry: 'chemistry', biology: 'biology'
+};
+
+async function sampleQuestions(subject, readQuestions) {
+    if (!Object.hasOwn(subjectSlugs, subject)) return menuReply('en');
+    const slug = subjectSlugs[subject];
+    const url = home + '/mcqs/' + slug;
+    try {
+        const questions = await readQuestions(slug);
+        const lines = questionList(questions);
+        if (lines.length) return withUrl([bold(subject + ' MCQs', 50), ...lines].join('\n\n'), 'Practise more', url);
+    } catch { /* The website link remains useful if its question API is unavailable. */ }
+    return withUrl('Open the published ' + subject + ' practice questions.', 'Open MCQs', url);
 }
 
 async function accountReply(job, sender, code, ur, bridge) {
@@ -223,10 +304,17 @@ async function accountReply(job, sender, code, ur, bridge) {
     return textResult([...(metrics.length ? metrics : [ur ? 'Abhi is metric ka result nahi mila.' : 'No result is available for this metric yet.']), protectedLink(result.url)].join('\n'), true);
 }
 
-export async function buildStudyReply(job, sender, previous, code, bridge = callBridge) {
+export async function buildStudyReply(job, sender, previous, code, bridge = callBridge, readQuestions = getStudyQuestions) {
     const ur = job.locale === 'ur';
     switch (job.action) {
         case 'menu': return menuReply(job.locale);
+        case 'about': return withButtons((ur ? '*Main TestTayar Study Help hoon.*' : '*I’m TestTayar Study Help.*') +
+            '\n\n1. MCQs and past papers\n2. Typing tests and exam guides\n3. Current Affairs\n4. My progress and certificates\n5. Account and Android app help');
+        case 'notes': return withUrl(ur ?
+            '*Preparation notes aur PDFs*\nSami ko apne exam, post ya department ka naam bhejein.\n*0318 2402515*' :
+            '*Preparation notes and PDFs*\nSend Sami the name of your exam, post or department.\n*0318 2402515*',
+            'Chat with Sami', support);
+        case 'sample_mcqs': return sampleQuestions(job.query, readQuestions);
         case 'find': return textResult(ur ? 'Exam, subject ya year bhejein. Misal: WAPDA computer past papers.' : 'Send an exam, subject, or year. Example: WAPDA computer past papers.');
         case 'search':
         case 'navigate': return searchReply(job.action, job.query, previous, ur, bridge);
@@ -244,8 +332,8 @@ export async function buildStudyReply(job, sender, previous, code, bridge = call
                 const url = new URL(candidate);
                 if (url.protocol === 'https:' && !url.username && !url.password && url.hostname.endsWith('.uptodown.com')) mirror = url.href;
             } catch { /* A store listing is optional until published. */ }
-            return textResult([ur ? 'Official download aur availability:' : 'Official download and availability:',
-                home + '/download', mirror && `Uptodown: ${mirror}`].filter(Boolean).join('\n'));
+            const text = ['*TestTayar for Android*', mirror && ('Uptodown: ' + mirror)].filter(Boolean).join('\n\n');
+            return withUrl(text, 'Download Android app', home + '/download');
         }
         case 'handoff': return textResult(ur ? `Aap ka chat team ke liye mark kar diya hai. Support se yahan rabta karein: ${support}` :
             `I’ve flagged this chat for our team. You can also contact support here: ${support}`);

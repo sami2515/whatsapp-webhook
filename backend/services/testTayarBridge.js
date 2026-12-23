@@ -53,3 +53,18 @@ export function testTayarUrl(value) {
         return '';
     }
 }
+
+
+export async function getStudyQuestions(subject) {
+    if (typeof subject !== 'string' || !/^[a-z][a-z-]{1,40}$/.test(subject)) return [];
+    const url = new URL('/api/mobile/mcqs/questions', home);
+    url.search = new URLSearchParams({ subject, limit: '2' }).toString();
+    const response = await axios.get(url.href, { timeout: 3500, maxRedirects: 0, maxContentLength: 65536 });
+    const questions = response.data?.questions;
+    if (!Array.isArray(questions)) return [];
+    return questions.slice(0, 2).flatMap(item => {
+        const answer = item?.options?.[item.correctIndex];
+        return typeof item?.question === 'string' && typeof answer === 'string'
+            ? [{ question: item.question, answer, explanation: item.explanation }] : [];
+    });
+}

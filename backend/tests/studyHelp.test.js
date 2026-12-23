@@ -265,3 +265,39 @@ test('Flow and list use the same six menu routes and the list fits WhatsApp limi
     assert.equal(list.header.text, "TestTayar Study Help");
     assert.equal(studyInput({ type: 'interactive', interactive: { type: 'nfm_reply', nfm_reply: { response_json: '{"choice":"handoff"}' } } }).action, 'handoff');
 });
+
+test('reported WhatsApp messages open the right actions and keep pagination on the same query', async () => {
+    const open = body => studyInput(textMessage(body));
+    const tap = id => studyInput({ type: 'interactive', interactive: { type: 'button_reply', button_reply: { id } } });
+    assert.equal(open('main menu').action, 'menu');
+    assert.equal(open('.').action, 'menu');
+    assert.equal(tap('tt_menu').action, 'menu');
+    assert.equal(open('ap kon ho').action, 'about');
+    assert.equal(open('website per kya kya available ha ?').action, 'about');
+    assert.equal(open('download krni ha app').action, 'app');
+    for (const prompt of ['preparation notes chia', 'PDF chahiye', 'tyari ke notes bhejo']) {
+        const reply = await buildStudyReply(open(prompt), sender);
+        assert.match(reply.text, /0318 2402515/);
+        assert.equal(reply.interactiveChoices[0].action.parameters.url, 'https://wa.me/923182402515');
+    }
+    const english = await buildStudyReply(open('search kro English ky mcqs do'), sender, null, null, undefined, async slug => {
+        assert.equal(slug, 'english');
+        return [{ question: 'Test question?', answer: 'Test answer.' }];
+    });
+    assert.match(english.text, /\*Answer:\* Test answer/);
+    const queries = [];
+    const bridge = async request => {
+        queries.push(request.query);
+        return { data: { items: ['Guide', 'Paper', 'Practice'].map((word, index) => ({ title: 'ECP ' + word, url: 'https://testtayar.pk/guides/ecp-' + index })).concat(
+            [{ title: 'Chemistry MCQs', url: 'https://testtayar.pk/mcqs/chemistry' }]) } };
+    };
+    const first = await buildStudyReply(open('search kro ECP English past papers 2024'), sender, null, null, bridge);
+    assert.deepEqual(first.interactiveChoices[0].action.buttons.map(button => button.reply.title), ['Next', 'Main Menu']);
+    const second = await buildStudyReply(tap('tt_next'), sender, first.context, null, bridge);
+    assert.match(second.text, /ECP Practice/);
+    assert.doesNotMatch(second.text, /Chemistry/);
+    assert.deepEqual(second.interactiveChoices[0].action.buttons.map(button => button.reply.title), ['Previous', 'Main Menu']);
+    const previous = await buildStudyReply(tap('tt_previous'), sender, second.context, null, bridge);
+    assert.match(previous.text, /ECP Guide/);
+    assert.deepEqual(queries, Array(3).fill('ECP English past papers 2024'));
+});
