@@ -21,13 +21,18 @@ const messageSchema = new mongoose.Schema({
     },
     type: {
         type: String,
-        enum: ['text', 'image', 'audio', 'video', 'document', 'system', 'sticker', 'interactive', 'unsupported'],
+        enum: ['text', 'image', 'audio', 'video', 'document', 'system', 'sticker', 'interactive', 'unsupported', 'template', 'reaction', 'location', 'contacts'],
         default: 'text'
     },
     mediaUrl: {
         type: String,
         default: ''
     },
+    mediaId: String,
+    filename: String,
+    replyTo: String,
+    templateName: String,
+    deliveryError: String,
     cloudinaryPublicId: {
         type: String,
         default: ''
@@ -35,8 +40,7 @@ const messageSchema = new mongoose.Schema({
     messageId: {
         type: String,
         unique: true,
-        sparse: true,
-        index: true
+        sparse: true
     },
     direction: {
         type: String,
@@ -52,13 +56,17 @@ const messageSchema = new mongoose.Schema({
         type: Date,
         default: Date.now,
         index: true
-    }
+    },
+    deletedAt: Date,
+    outboundPlanId: mongoose.Schema.Types.ObjectId,
+    outboundJobId: mongoose.Schema.Types.ObjectId
 }, {
     timestamps: true
 });
 
 // Compound index for fast conversation retrieval
-messageSchema.index({ from: 1, to: 1, timestamp: -1 });
+messageSchema.index({ from: 1, direction: 1, timestamp: -1, _id: -1 });
+messageSchema.index({ to: 1, direction: 1, timestamp: -1, _id: -1 });
 
 const Message = mongoose.model('Message', messageSchema);
 

@@ -27,7 +27,14 @@ const contactSchema = new mongoose.Schema({
     unreadCount: {
         type: Number,
         default: 0
-    }
+    },
+    tags: { type: [String], default: [] },
+    assignee: { type: String, default: '' },
+    consent: { type: String, enum: ['unknown', 'opted_in', 'opted_out'], default: 'unknown' },
+    consentSource: String,
+    consentAt: Date,
+    handoffRequestedAt: Date,
+    notes: [{ text: String, createdAt: Date }]
 }, {
     timestamps: true
 });

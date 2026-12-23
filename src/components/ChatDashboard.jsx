@@ -1,722 +1,445 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import EmojiPicker from 'emoji-picker-react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  socket,
-  getConversations,
-  getChatHistory,
-  sendTextMessage,
-  sendImageMessage,
-  deleteLocalMessage,
-  saveContact
+  canConnectLive, deleteLocalMessage, errorText, getMessageMedia, mediaLink,
+  saveContact, sendMediaMessage, sendTextMessage, socket
 } from '../services/whatsapp';
+import { TemplateComposer, TemplateLibrary } from './TemplateLibrary';
+import { BusinessWorkspace, TemplateEditor, TemplateRevision } from './BusinessWorkspace';
+import { AutomationWorkspace, CampaignsWorkspace, ContactsWorkspace, ContactTools } from './WorkspaceOperations';
+import { useTemplates } from './useTemplates';
+import { useConversation, useInbox } from './useInboxSync';
+import { mediaFormats } from '../../shared/media';
 import './ChatDashboard.css';
 
-export default function ChatDashboard() {
-  const [conversations, setConversations] = useState([]);
-  const [activeChat, setActiveChat] = useState(null); // phone string
-  const [activeContact, setActiveContact] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [inputText, setInputText] = useState('');
-  const [selectedImage, setSelectedImage] = useState(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState('');
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isConnected, setIsConnected] = useState(socket.connected);
-  const [isSending, setIsSending] = useState(false);
-  const [previewModalImage, setPreviewModalImage] = useState(null);
-  const [showNewChatModal, setShowNewChatModal] = useState(false);
-  const [newChatPhone, setNewChatPhone] = useState('');
-  const [newChatName, setNewChatName] = useState('');
+const EmojiPicker = lazy(() => import('emoji-picker-react'));
+const typeLabels = {
+  image: 'Photo', audio: 'Voice message', video: 'Video', document: 'Document',
+  sticker: 'Sticker', interactive: 'Interactive reply', unsupported: 'Unsupported message',
+  template: 'Template', reaction: 'Reaction', location: 'Location', contacts: 'Contact card', system: 'System message'
+};
+const statusLabels = {
+  sent: ['✓', 'Accepted by Meta'], delivered: ['✓✓', 'Delivered'], read: ['✓✓', 'Read'], failed: ['!', 'Delivery failed']
+};
+const date = value => value ? new Date(value) : null;
+const time = value => date(value)?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) || '';
+const day = value => date(value)?.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) || '';
+const summary = message => message?.text || typeLabels[message?.type] || 'Message';
+const label = contact => contact.name || contact.phone;
 
-  const messagesEndRef = useRef(null);
-  const messagesContainerRef = useRef(null);
-  const fileInputRef = useRef(null);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
+function Avatar({ contact }) {
+  const words = label(contact).trim().split(/\s+/);
+  return <span className="avatar" aria-hidden="true">{words.length > 1 ? `${words[0][0]}${words.at(-1)[0]}`.toUpperCase() : words[0].slice(0, 2).toUpperCase()}</span>;
+}
 
-  const loadConversations = useCallback(async () => {
-    try {
-      const data = await getConversations();
-      if (Array.isArray(data)) setConversations(data);
-    } catch (err) {
-      console.error('Failed to load conversations:', err);
-    }
+function Delivery({ message }) {
+  const state = statusLabels[message.status];
+  if (!state) return null;
+  const detail = message.deliveryError || state[1];
+  if (message.status === 'sent' && !message.messageId?.startsWith('wamid.')) {
+    return <span className="delivery" title="This record has no Meta delivery confirmation">Saved</span>;
+  }
+  return <span className={`delivery ${message.status}`} title={detail} aria-label={detail}>{state[0]}</span>;
+}
+
+function Modal({ title, onClose, children, wide }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className={wide ? 'workspace-modal wide' : 'workspace-modal'} ref={ref} onCancel={event => {
+    event.preventDefault();
+    onClose();
+  }}>
+    <header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}>×</button></header>
+    {children}
+  </dialog>;
+}
+
+function MessageAttachment({ message }) {
+  const [media, setMedia] = useState({ loading: false, url: '', error: '' });
+  const controller = useRef(null);
+  const objectUrl = useRef('');
+  useEffect(() => () => {
+    controller.current?.abort();
+    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
   }, []);
 
-  const loadMessages = useCallback(async (phone) => {
+  async function load() {
+    const request = new AbortController();
+    controller.current = request;
+    setMedia({ loading: true, url: '', error: '' });
     try {
-      const data = await getChatHistory(phone);
-      if (Array.isArray(data)) setMessages(data);
-    } catch (err) {
-      console.error('Failed to load messages for', phone, err);
+      const blob = await getMessageMedia(message._id, request.signal);
+      if (request.signal.aborted) return;
+      objectUrl.current = URL.createObjectURL(blob);
+      setMedia({ loading: false, url: objectUrl.current, error: '' });
+    } catch (error) {
+      if (!request.signal.aborted) setMedia({ loading: false, url: '', error: errorText(error, 'Attachment unavailable.') });
     }
-  }, []);
+  }
 
-  // 1. Setup Socket.io real-time connection and listeners
+  const url = media.url || mediaLink(message.mediaUrl);
+  const hasProtectedMedia = message.mediaId || message.mediaUrl?.startsWith('/uploads/');
+  if (!url && !hasProtectedMedia) return null;
+  if (!url) return <div className="attachment-action">
+    <button className="secondary" disabled={media.loading} onClick={load}>{media.loading ? 'Loading…' : `Open ${summary({ type: message.type }).toLowerCase()}`}</button>
+    {media.error && <small role="alert">{media.error}</small>}
+  </div>;
+  if (['image', 'sticker', 'template'].includes(message.type)) return <a href={url} target="_blank" rel="noreferrer"><img className="message-image" loading="lazy" src={url} alt="Message picture" /></a>;
+  if (message.type === 'audio') return <audio controls preload="metadata" src={url} />;
+  if (message.type === 'video') return <video controls preload="metadata" src={url} />;
+  return <a className="attachment-link" href={url} download={message.filename || 'whatsapp-attachment'} target="_blank" rel="noreferrer">{message.filename || 'Download attachment'}</a>;
+}
+
+function SelectedAttachment({ file, sending, onRemove }) {
+  const [preview, setPreview] = useState('');
   useEffect(() => {
-    const onConnect = () => setIsConnected(true);
-    const onDisconnect = () => setIsConnected(false);
-    const onStatus = ({ messageId, status }) => {
-      setMessages((prev) => prev.map((msg) => msg.messageId === messageId ? { ...msg, status } : msg));
-    };
+    const url = URL.createObjectURL(file);
+    const timer = setTimeout(() => setPreview(url), 0);
+    return () => { clearTimeout(timer); URL.revokeObjectURL(url); };
+  }, [file]);
+  return <div className="selected-file">
+    {preview && file.type.startsWith('image/') && <img className="draft-picture" src={preview} alt="Picture to send" />}
+    <span>{file.name}</span>
+    <button className="text-button" type="button" disabled={sending} onClick={onRemove}>Remove</button>
+  </div>;
+}
 
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
+function Conversation({ contact, onBack, onTemplates, onRead, onContactChange, onContactTools }) {
+  const { phone } = contact;
+  const history = useConversation(phone, onRead);
+  const [draft, setDraft] = useState('');
+  const [image, setImage] = useState(null);
+  const [emoji, setEmoji] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [details, setDetails] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [remove, setRemove] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const scroll = useRef(null);
+  const fileInput = useRef(null);
+  const followBottom = useRef(true);
+  const loadPosition = useRef(null);
 
-    // Incoming new message from any source (Cloudinary image, mobile sync, webhook, or dashboard)
-    const onNewMessage = (msg) => {
-      // If belongs to the currently opened chat, append
-      setActiveChat((currentActive) => {
-        if (currentActive && (msg.from === currentActive || msg.to === currentActive)) {
-          setMessages((prev) => {
-            if (prev.some((m) => (m._id && m._id === msg._id) || (m.messageId && m.messageId === msg.messageId))) {
-              return prev;
-            }
-            return [...prev, msg];
-          });
-        }
-        return currentActive;
-      });
-
-      // Refresh conversations list to update latest snippet and order
-      loadConversations();
-    };
-
-    const onMessageDeleted = ({ id, messageId }) => {
-      setMessages((prev) => prev.filter((m) => m._id !== id && m.messageId !== messageId));
-      loadConversations();
-    };
-
-    socket.on('new_message', onNewMessage);
-    socket.on('message_deleted', onMessageDeleted);
-    socket.on('message_status', onStatus);
-
-    return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('new_message', onNewMessage);
-      socket.off('message_deleted', onMessageDeleted);
-      socket.off('message_status', onStatus);
-    };
-  }, [loadConversations]);
-
-  // 2. Fetch conversations and current chat even if Socket.io is unavailable.
-  useEffect(() => {
-    const initialLoad = setTimeout(loadConversations, 0);
-    const interval = setInterval(() => {
-      loadConversations();
-      if (activeChat) loadMessages(activeChat);
-    }, 10000);
-    return () => {
-      clearTimeout(initialLoad);
-      clearInterval(interval);
-    };
-  }, [activeChat, loadConversations, loadMessages]);
-
-  // 3. Load chat history when active chat changes
-
-  const handleSelectChat = (conv) => {
-    setActiveChat(conv.phone);
-    setActiveContact(conv);
-    loadMessages(conv.phone);
-    setShowEmojiPicker(false);
-  };
-
-  // 4. Scroll tracking and auto-scroll
-  const scrollToBottom = (behavior = 'smooth') => {
-    messagesEndRef.current?.scrollIntoView({ behavior });
-  };
-
-  useEffect(() => {
-    scrollToBottom('auto');
-  }, [activeChat]);
-
-  useEffect(() => {
-    // When a new message comes in, scroll if near bottom
-    if (!showScrollBottom) {
-      scrollToBottom('smooth');
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!node) return;
+    if (loadPosition.current && !history.loading) {
+      const position = loadPosition.current;
+      node.scrollTop = position.top + node.scrollHeight - position.height;
+      loadPosition.current = null;
+    } else if (followBottom.current) {
+      node.scrollTop = node.scrollHeight;
     }
-  }, [messages.length, showScrollBottom]);
+  }, [history.messages, history.loading]);
 
-  const handleScroll = () => {
-    if (!messagesContainerRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = messagesContainerRef.current;
-    const distanceToBottom = scrollHeight - scrollTop - clientHeight;
-    setShowScrollBottom(distanceToBottom > 200);
-  };
-
-  // 5. Handle image selection
-  const handleImageChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setSelectedImage(file);
-      const url = URL.createObjectURL(file);
-      setImagePreviewUrl(url);
-    }
-    // reset input
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const cancelSelectedImage = () => {
-    setSelectedImage(null);
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
-      setImagePreviewUrl('');
-    }
-  };
-
-  // 6. Send message
-  const handleSendMessage = async (e) => {
-    e?.preventDefault();
-    if (!activeChat || (!inputText.trim() && !selectedImage) || isSending) return;
-
-    setIsSending(true);
-    const textToSend = inputText.trim();
-    const imageToSend = selectedImage;
-
-    // Reset inputs immediately for snappy UX
-    setInputText('');
-    cancelSelectedImage();
-    setShowEmojiPicker(false);
-
+  async function send(event) {
+    event.preventDefault();
+    if (sending || (!draft.trim() && !image)) return;
+    setSending(true);
+    setActionError('');
     try {
-      if (imageToSend) {
-        // Uploads image to Cloudinary and creates message with Cloudinary URL
-        await sendImageMessage(activeChat, imageToSend, textToSend, 'You');
-      } else {
-        await sendTextMessage(activeChat, textToSend, 'You');
-      }
-      await loadMessages(activeChat);
-      await loadConversations();
-    } catch (err) {
-      console.error('Error sending message:', err);
-      setInputText(textToSend);
-      if (imageToSend) {
-        setSelectedImage(imageToSend);
-        setImagePreviewUrl(URL.createObjectURL(imageToSend));
-      }
-      alert(err.response?.data?.error || 'Failed to send message. Please check backend connection.');
+      if (image) await sendMediaMessage(phone, image, draft.trim());
+      else await sendTextMessage(phone, draft.trim());
+      setDraft('');
+      setImage(null);
+      setEmoji(false);
+      followBottom.current = true;
+      history.refresh();
+      onRead();
+    } catch (error) {
+      setActionError(errorText(error, 'Send could not be confirmed. Check the conversation before retrying.'));
     } finally {
-      setIsSending(false);
+      setSending(false);
     }
-  };
+  }
 
-  // 7. Delete message
-  const handleDeleteMsg = async (msgId) => {
-    if (!window.confirm('Delete this message?')) return;
-    try {
-      await deleteLocalMessage(msgId);
-      setMessages((prev) => prev.filter((m) => m._id !== msgId && m.messageId !== msgId));
-      loadConversations();
-    } catch (err) {
-      console.error('Failed to delete message:', err);
-    }
-  };
-
-  // 8. Start new chat
-  const handleStartNewChat = async (e) => {
-    e.preventDefault();
-    const phone = newChatPhone.replace(/\D/g, '');
-    if (!/^\d{8,15}$/.test(phone)) {
-      alert('Enter a phone number with country code, for example 923001234567.');
+  function selectAttachment(event) {
+    const selected = event.target.files?.[0];
+    event.target.value = '';
+    if (!selected) return;
+    const format = mediaFormats[selected.type];
+    if (!format || selected.size > format.mb * 1024 * 1024) {
+      setActionError('Choose a JPG or PNG up to 5 MB, or an MP3, M4A, Ogg Opus, MP4 or PDF up to 16 MB.');
       return;
     }
+    setActionError('');
+    setImage(selected);
+  }
 
-    const name = newChatName.trim();
-    if (name) {
-      try {
-        await saveContact(phone, name);
-      } catch (err) {
-        console.error('Failed to save contact:', err);
-      }
+  async function commitRemove() {
+    setSaving(true);
+    try {
+      await deleteLocalMessage(remove._id);
+      setRemove(null);
+      history.refresh();
+      onRead();
+    } catch (error) {
+      setActionError(errorText(error, 'Unable to remove the message.'));
+      setRemove(null);
+    } finally {
+      setSaving(false);
     }
+  }
 
-    const newConv = {
-      phone,
-      name: name || phone,
-      unreadCount: 0,
-      lastMessage: { text: 'New chat', timestamp: new Date() }
-    };
+  const latestIncoming = history.messages.findLast(message => message.direction === 'incoming')?.timestamp || contact.lastIncomingAt;
+  const lastInbound = date(latestIncoming);
+  const windowClosed = lastInbound && history.syncedAt - lastInbound.getTime() >= 86400000;
+  const audio = image && mediaFormats[image.type]?.type === 'audio';
 
-    setConversations((prev) => {
-      const exists = prev.find((c) => c.phone === phone);
-      if (exists) return prev;
-      return [newConv, ...prev];
-    });
-
-    setActiveChat(phone);
-    setActiveContact(newConv);
-    setMessages([]);
-    setShowNewChatModal(false);
-    setNewChatPhone('');
-    setNewChatName('');
-  };
-
-  // 9. Format helpers
-  const formatTime = (isoString) => {
-    if (!isoString) return '';
-    const date = new Date(isoString);
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
-
-  const formatDateHeader = (isoString) => {
-    if (!isoString) return '';
-    const date = new Date(isoString);
-    const today = new Date();
-    const yesterday = new Date();
-    yesterday.setDate(today.getDate() - 1);
-
-    if (date.toDateString() === today.toDateString()) return 'Today';
-    if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-  };
-
-  // Group messages by calendar date
-  const groupedMessages = useMemo(() => {
-    const groups = [];
-    let currentDate = null;
-    let currentBatch = [];
-
-    messages.forEach((msg) => {
-      const dateStr = formatDateHeader(msg.timestamp || msg.createdAt);
-      if (dateStr !== currentDate) {
-        if (currentBatch.length > 0) {
-          groups.push({ date: currentDate, items: currentBatch });
+  return <div className={`thread-layout ${details ? 'with-details' : ''}`}>
+    <section className="thread">
+      <header className="thread-header">
+        <button className="icon-button mobile-back" onClick={onBack} aria-label="Back to inbox">‹</button>
+        <Avatar contact={contact} />
+        <div><h2>{label(contact)}</h2><p>{phone}</p></div>
+        <button className="secondary detail-toggle" onClick={() => setDetails(value => !value)} aria-expanded={details}>Contact</button>
+      </header>
+      <div className="thread-body" ref={scroll} onScroll={() => {
+        const node = scroll.current;
+        followBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 120;
+      }}>
+        {history.hasMore && <button className="secondary load-older" disabled={history.loading} onClick={() => {
+          const node = scroll.current;
+          loadPosition.current = { top: node.scrollTop, height: node.scrollHeight };
+          followBottom.current = false;
+          history.loadOlder();
+        }}>Load older messages</button>}
+        {history.error && <div className="notice error" role="alert">{history.error} <button className="text-button" onClick={history.refresh}>Retry</button></div>}
+        {!history.messages.length && !history.error && <div className="thread-empty">{history.loading ? 'Loading conversation…' : 'No messages yet.'}</div>}
+        {history.messages.map((message, index) => {
+          const currentDay = day(message.timestamp);
+          const showDay = currentDay !== day(history.messages[index - 1]?.timestamp);
+          const outgoing = message.direction === 'outgoing';
+          return <div key={message._id}>
+            {showDay && <div className="date-divider"><span>{currentDay}</span></div>}
+            <div className={`message-row ${outgoing ? 'outgoing' : ''}`}>
+              <article className="bubble">
+                {message.templateName && <span className="bubble-label">{message.templateName}</span>}
+                {message.replyTo && <span className="bubble-label">Reply</span>}
+                <MessageAttachment message={message} />
+                <div className="bubble-text">{message.text || (!message.mediaId && !mediaLink(message.mediaUrl) ? summary(message) : '')}</div>
+                <footer>
+                  <time dateTime={message.timestamp}>{time(message.timestamp)}</time>
+                  {outgoing && <Delivery message={message} />}
+                  <button className="message-options" title="Remove from inbox" aria-label="Remove message from inbox" onClick={() => setRemove(message)}>···</button>
+                </footer>
+                {message.status === 'failed' && message.deliveryError && <p className="delivery-error">{message.deliveryError}</p>}
+              </article>
+            </div>
+          </div>;
+        })}
+      </div>
+      <form className="composer" onSubmit={send}>
+        {windowClosed && <div className="notice">The 24-hour reply window is closed. <button className="text-button" type="button" onClick={onTemplates}>Choose a template</button></div>}
+        {actionError && <div className="notice error" role="alert">{actionError}</div>}
+        {image && <SelectedAttachment key={`${image.name}:${image.lastModified}`} file={image} sending={sending} onRemove={() => setImage(null)} />}
+        {audio && draft.trim() && <div className="notice">Audio has no caption. Remove the draft text or send it as a separate reply.</div>}
+        <textarea aria-label="Reply" placeholder="Write a reply…" value={draft} disabled={sending} maxLength={4096}
+          onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form.requestSubmit();
+            }
+          }} />
+        <div className="composer-tools">
+          <input ref={fileInput} type="file" accept={Object.keys(mediaFormats).join(',')} hidden onChange={selectAttachment} />
+          <button className="text-button" type="button" disabled={sending} onClick={() => fileInput.current.click()}>Attach file</button>
+          <button className="text-button" type="button" disabled={sending} aria-expanded={emoji} onClick={() => setEmoji(value => !value)}>Emoji</button>
+          <button className="text-button" type="button" onClick={onTemplates}>Templates</button>
+          <button className="primary send-button" disabled={sending || (!draft.trim() && !image) || (audio && Boolean(draft.trim()))}>{sending ? 'Sending…' : 'Send reply'}</button>
+        </div>
+        {emoji && <div className="emoji-popover"><Suspense fallback={<p>Loading emoji…</p>}>
+          <EmojiPicker width="100%" height={310} onEmojiClick={entry => setDraft(value => `${value}${entry.emoji}`)} />
+        </Suspense></div>}
+      </form>
+    </section>
+    {details && <aside className="contact-panel">
+      <div className="contact-top"><h3>Contact details</h3><button className="icon-button" aria-label="Close contact details" onClick={() => setDetails(false)}>×</button></div>
+      <Avatar contact={contact} /><h3>{label(contact)}</h3>
+      <dl><dt>WhatsApp number</dt><dd>{phone}</dd>
+        <dt>Last incoming message</dt><dd>{lastInbound ? `${day(latestIncoming)} · ${time(latestIncoming)}` : 'No incoming messages yet'}</dd>
+        {contact.about && <><dt>About</dt><dd>{contact.about}</dd></>}
+      </dl>
+      <div className="contact-meta">
+        {!!contact.tags?.length && <p>{contact.tags.join(' · ')}</p>}
+        {contact.assignee && <p>Assigned to {contact.assignee}</p>}
+        <button className="secondary" onClick={onContactTools}>Tags, assignment and notes</button>
+      </div>
+      {editing ? <form className="stack" onSubmit={async event => {
+        event.preventDefault();
+        setSaving(true);
+        try {
+          const saved = await saveContact(phone, name);
+          onContactChange(saved);
+          setEditing(false);
+        } catch (error) {
+          setActionError(errorText(error, 'Contact could not be saved.'));
+        } finally {
+          setSaving(false);
         }
-        currentDate = dateStr;
-        currentBatch = [msg];
-      } else {
-        currentBatch.push(msg);
-      }
-    });
+      }}>
+        <label>Contact name<input value={name} onChange={event => setName(event.target.value)} required /></label>
+        <button className="primary" disabled={saving}>Save name</button>
+      </form> : <button className="secondary" onClick={() => { setName(contact.name || ''); setEditing(true); }}>Edit contact</button>}
+    </aside>}
+    {remove && <Modal title="Remove from inbox?" onClose={() => { if (!saving) setRemove(null); }}>
+      <p>This removes the message from your dashboard history.</p>
+      <div className="modal-actions"><button className="secondary" disabled={saving} onClick={() => setRemove(null)}>Cancel</button><button className="primary" disabled={saving} onClick={commitRemove}>Remove</button></div>
+    </Modal>}
+  </div>;
+}
 
-    if (currentBatch.length > 0) {
-      groups.push({ date: currentDate, items: currentBatch });
+function NewChat({ onOpen }) {
+  const [phone, setPhone] = useState('');
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return <form className="stack" onSubmit={async event => {
+    event.preventDefault();
+    const recipient = phone.replace(/\D/g, '');
+    if (!/^\d{8,15}$/.test(recipient)) return setError('Enter a phone number with its country code.');
+    setBusy(true);
+    try {
+      if (name.trim()) await saveContact(recipient, name);
+      onOpen({ phone: recipient, name: name.trim() });
+    } catch (error) {
+      setError(errorText(error, 'Unable to save contact.'));
+    } finally {
+      setBusy(false);
     }
+  }}>
+    <label>WhatsApp number<input type="tel" value={phone} onChange={event => setPhone(event.target.value)} placeholder="+92…" required /></label>
+    <label>Contact name <small>optional</small><input value={name} onChange={event => setName(event.target.value)} /></label>
+    {error && <p className="notice error" role="alert">{error}</p>}
+    <button className="primary" disabled={busy}>Open conversation</button>
+  </form>;
+}
 
-    return groups;
-  }, [messages]);
+export default function ChatDashboard({ onLogout }) {
+  const [page, setPage] = useState('inbox');
+  const [selected, setSelected] = useState(null);
+  const [query, setQuery] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [live, setLive] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [templateNotice, setTemplateNotice] = useState('');
+  const inbox = useInbox();
+  const catalog = useTemplates(['templates', 'campaigns'].includes(page) || ['browse', 'template', 'revision'].includes(dialog?.kind));
+  const active = selected && (inbox.rows.find(row => row.phone === selected.phone) || selected);
 
-  // Filter conversations
-  const filteredConversations = useMemo(() => {
-    if (!searchQuery.trim()) return conversations;
-    const q = searchQuery.toLowerCase();
-    return conversations.filter(
-      (c) => c.phone?.toLowerCase().includes(q) || c.name?.toLowerCase().includes(q)
-    );
-  }, [conversations, searchQuery]);
+  useEffect(() => {
+    if (!canConnectLive) return;
+    const online = () => setLive(true);
+    const offline = () => setLive(false);
+    socket.on('connect', online);
+    socket.on('disconnect', offline);
+    socket.on('connect_error', offline);
+    socket.connect();
+    return () => {
+      socket.off('connect', online);
+      socket.off('disconnect', offline);
+      socket.off('connect_error', offline);
+      socket.disconnect();
+    };
+  }, []);
 
-  return (
-    <div className="wa-app-layout">
-      {/* 1. Left Sidebar: Chats List */}
-      <aside className="wa-sidebar">
-        {/* Top Header */}
-        <header className="wa-sidebar-header">
-          <div className="wa-user-avatar" title="My Profile">
-            <span>WA</span>
+  const unread = inbox.rows.filter(row => row.unreadCount > 0).length;
+  const visible = inbox.rows.filter(row => (!unreadOnly || row.unreadCount) &&
+    `${row.phone} ${label(row)} ${summary(row.lastMessage)} ${(row.tags || []).join(' ')} ${row.assignee || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const syncLabel = inbox.error ? (inbox.syncedAt ? 'Sync delayed' : 'API unavailable') : live ? 'Live sync' : inbox.syncedAt ? 'Auto refresh' : 'Connecting';
+
+  function open(contact) {
+    setSelected(contact);
+    setPage('inbox');
+    setDialog(null);
+    inbox.refresh();
+  }
+
+  return <div className="workspace">
+    <header className="workspace-header">
+      <div className="brand"><span className="brand-mark">W</span><strong>WhatsApp Live</strong></div>
+      <nav aria-label="Workspace">
+        {['Inbox', 'Templates', 'Contacts', 'Campaigns', 'Automations', 'Business'].map(name => <button key={name}
+          className={page === name.toLowerCase() ? 'current' : ''}
+          onClick={event => {
+            setPage(name.toLowerCase());
+            event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }}>{name}</button>)}
+      </nav>
+      <div className="workspace-actions"><span className={`sync-state ${inbox.error ? 'degraded' : live ? 'live' : ''}`} title={inbox.syncedAt ? `Last inbox sync ${time(inbox.syncedAt)}` : undefined}>{syncLabel}</span>
+        {onLogout && <button className="text-button" onClick={onLogout}>Sign out</button>}
+      </div>
+    </header>
+    {page === 'business' ? <BusinessWorkspace /> : page === 'campaigns' ? <CampaignsWorkspace catalog={catalog} /> :
+      page === 'automations' ? <AutomationWorkspace /> : page === 'contacts' ? <ContactsWorkspace
+        onOpen={(contact, onChanged) => setDialog({ kind: 'contact', contact, onChanged })}
+        onConversation={open} /> : page === 'templates' ? <TemplateLibrary catalog={catalog}
+      onSelect={template => setDialog({ kind: 'template', template })}
+      onCreate={() => setDialog({ kind: 'create-template' })}
+      notice={templateNotice} /> :
+      <main className={`inbox-layout ${active ? 'has-thread' : ''}`}>
+        <aside className="inbox-pane">
+          <div className="inbox-controls">
+            <div className="inbox-title"><h1>Inbox</h1><button className="primary" onClick={() => setDialog({ kind: 'new' })}>+ New chat</button></div>
+            <input className="inbox-search" aria-label="Search conversations" placeholder="Search conversations…" value={query} onChange={event => setQuery(event.target.value)} />
+            <div className="inbox-filters"><button aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>All</button><button aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>Unread {unread || ''}</button></div>
           </div>
-          <div className="wa-header-info">
-            <h1 className="wa-app-title">WhatsApp Live</h1>
-            <div className={`wa-status-pill ${isConnected ? 'online' : 'offline'}`}>
-              <span className="wa-status-dot"></span>
-              {isConnected ? 'Live updates connected' : 'Live updates offline'}
-            </div>
+          {inbox.error && <div className="notice error" role="alert">{inbox.error} <button className="text-button" onClick={inbox.refresh}>Retry</button></div>}
+          <div className="conversation-list">
+            {!visible.length && !inbox.error && <p className="notice">{inbox.loading ? 'Loading inbox…' : 'No conversations found.'}</p>}
+            {visible.map(contact => <button key={contact.phone} className={`conversation-item ${active?.phone === contact.phone ? 'active' : ''}`} onClick={() => open(contact)}>
+              <Avatar contact={contact} />
+              <span className="conversation-copy"><strong>{label(contact)}</strong><span>{contact.lastMessage?.direction === 'outgoing' && <Delivery message={contact.lastMessage} />} {summary(contact.lastMessage)}</span></span>
+              <span className="conversation-right"><time>{time(contact.lastMessage?.timestamp)}</time>{contact.unreadCount > 0 && <span className="unread">{contact.unreadCount}</span>}</span>
+            </button>)}
           </div>
-          <button
-            className="wa-icon-btn wa-new-chat-btn"
-            title="Start New Chat"
-            onClick={() => setShowNewChatModal(true)}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-              <path d="M19 11h-6V5h-2v6H5v2h6v6h2v-6h6z" />
-            </svg>
-          </button>
-        </header>
-
-        {/* Search Bar */}
-        <div className="wa-search-container">
-          <div className="wa-search-bar">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-              <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-            </svg>
-            <input
-              type="text"
-              placeholder="Search or start new chat"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            {searchQuery && (
-              <button className="wa-clear-search" onClick={() => setSearchQuery('')}>
-                ×
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Conversations List */}
-        <div className="wa-chat-list">
-          {filteredConversations.length === 0 ? (
-            <div className="wa-empty-chat-list">
-              <p>No conversations found</p>
-              <button
-                className="wa-btn-secondary"
-                onClick={() => setShowNewChatModal(true)}
-              >
-                + Start a New Chat
-              </button>
-            </div>
-          ) : (
-            filteredConversations.map((conv) => {
-              const isActive = activeChat === conv.phone;
-              const initials = (conv.name || conv.phone || '?').slice(0, 2).toUpperCase();
-              return (
-                <div
-                  key={conv.phone}
-                  className={`wa-chat-item ${isActive ? 'active' : ''}`}
-                  onClick={() => handleSelectChat(conv)}
-                >
-                  <div className="wa-contact-avatar">
-                    {conv.avatarUrl ? (
-                      <img src={conv.avatarUrl} alt={conv.name} />
-                    ) : (
-                      <span>{initials}</span>
-                    )}
-                  </div>
-                  <div className="wa-chat-item-content">
-                    <div className="wa-chat-item-top">
-                      <span className="wa-contact-name">{conv.name || conv.phone}</span>
-                      <span className="wa-message-time">
-                        {formatTime(conv.lastMessage?.timestamp)}
-                      </span>
-                    </div>
-                    <div className="wa-chat-item-bottom">
-                      <span className="wa-last-message-snippet">
-                        {conv.lastMessage?.direction === 'outgoing' && (
-                          <span className="wa-outgoing-tick">✓ </span>
-                        )}
-                        {conv.lastMessage?.text || 'No messages'}
-                      </span>
-                      {conv.unreadCount > 0 && (
-                        <span className="wa-unread-badge">{conv.unreadCount}</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      {/* 2. Right Pane: Active Chat Area */}
-      <main className="wa-main-chat">
-        {activeChat ? (
-          <>
-            {/* Active Chat Header */}
-            <header className="wa-chat-header">
-              <div className="wa-contact-avatar">
-                <span>{(activeContact?.name || activeChat).slice(0, 2).toUpperCase()}</span>
-              </div>
-              <div className="wa-active-chat-info">
-                <h2 className="wa-active-name">{activeContact?.name || activeChat}</h2>
-                <span className="wa-active-phone">{activeChat}</span>
-              </div>
-              <div className="wa-header-actions">
-                <div className="wa-db-badge" title="Saved to MongoDB & Cloudinary">
-                  MongoDB Synced ☁️
-                </div>
-              </div>
-            </header>
-
-            {/* Messages Body */}
-            <div
-              className="wa-messages-container"
-              ref={messagesContainerRef}
-              onScroll={handleScroll}
-            >
-              {groupedMessages.length === 0 ? (
-                <div className="wa-no-messages-notice">
-                  <div className="wa-lock-shield">🔒</div>
-                  <p>Messages are saved in MongoDB and images in Cloudinary.</p>
-                  <span>Say hello to start the conversation!</span>
-                </div>
-              ) : (
-                groupedMessages.map((group, gIdx) => (
-                  <div key={gIdx} className="wa-date-group">
-                    <div className="wa-date-separator">
-                      <span>{group.date}</span>
-                    </div>
-
-                    {group.items.map((msg, mIdx) => {
-                      const isOutgoing = msg.direction === 'outgoing';
-                      const hasImage = Boolean(msg.mediaUrl);
-                      return (
-                        <div
-                          key={msg._id || msg.messageId || mIdx}
-                          className={`wa-message-row ${isOutgoing ? 'outgoing' : 'incoming'}`}
-                        >
-                          <div className="wa-message-bubble">
-                            {/* Sender Name for incoming messages */}
-                            {!isOutgoing && (
-                              <div className="wa-bubble-sender-name">
-                                {msg.senderName || msg.from}
-                              </div>
-                            )}
-
-                            {/* Cloudinary Image Preview */}
-                            {hasImage && (
-                              <div
-                                className="wa-bubble-image-wrapper"
-                                onClick={() => setPreviewModalImage(msg.mediaUrl)}
-                              >
-                                <img
-                                  src={msg.mediaUrl}
-                                  alt="Attached"
-                                  className="wa-bubble-image"
-                                  loading="lazy"
-                                />
-                                <div className="wa-image-overlay">🔍 Click to expand</div>
-                              </div>
-                            )}
-
-                            {/* Text Body */}
-                            {msg.text && (
-                              <div className="wa-bubble-text">{msg.text}</div>
-                            )}
-
-                            {/* Time & Delivery Status */}
-                            <div className="wa-bubble-footer">
-                              <span className="wa-bubble-timestamp">
-                                {formatTime(msg.timestamp || msg.createdAt)}
-                              </span>
-                              {isOutgoing && (
-                                <span className="wa-bubble-status" title={msg.status === 'sent' ? 'Accepted by Meta' : msg.status}>
-                                  {msg.status === 'failed' ? '⚠' : msg.status === 'read' || msg.status === 'delivered' ? '✓✓' : '✓'}
-                                </span>
-                              )}
-                              <button
-                                className="wa-bubble-delete-btn"
-                                title="Delete message"
-                                onClick={() => handleDeleteMsg(msg._id || msg.messageId)}
-                              >
-                                🗑️
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))
-              )}
-              <div ref={messagesEndRef} />
-            </div>
-
-            {/* Scroll to bottom button */}
-            {showScrollBottom && (
-              <button
-                className="wa-scroll-to-bottom-btn"
-                onClick={() => scrollToBottom('smooth')}
-                title="Scroll to bottom"
-              >
-                ↓
-              </button>
-            )}
-
-            {/* Selected Image Preview before Send */}
-            {imagePreviewUrl && (
-              <div className="wa-image-preview-dock">
-                <div className="wa-preview-dock-inner">
-                  <img src={imagePreviewUrl} alt="To upload" />
-                  <div className="wa-preview-dock-info">
-                    <span>Ready to upload to Cloudinary</span>
-                    <button className="wa-btn-cancel-image" onClick={cancelSelectedImage}>
-                      ✕ Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Input Footer */}
-            <footer className="wa-chat-footer">
-              {/* Attach File Button */}
-              <input
-                type="file"
-                ref={fileInputRef}
-                style={{ display: 'none' }}
-                accept="image/*"
-                onChange={handleImageChange}
-              />
-              <button
-                className="wa-icon-btn"
-                title="Attach Photo (Cloudinary)"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isSending}
-              >
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                  <path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5a2.5 2.5 0 0 1 5 0v10.5c0 .83-.67 1.5-1.5 1.5s-1.5-.67-1.5-1.5V6H9v9.5a3 3 0 0 0 6 0V5C15 2.24 12.76 0 10 0S5 2.24 5 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" />
-                </svg>
-              </button>
-
-              {/* Emoji Button */}
-              <div className="wa-emoji-wrapper">
-                <button
-                  type="button"
-                  className="wa-icon-btn"
-                  title="Emoji"
-                  onClick={() => setShowEmojiPicker((prev) => !prev)}
-                >
-                  😊
-                </button>
-                {showEmojiPicker && (
-                  <div className="wa-emoji-popover">
-                    <EmojiPicker
-                      theme="dark"
-                      onEmojiClick={(emojiData) => {
-                        setInputText((prev) => prev + emojiData.emoji);
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Text Input */}
-              <form className="wa-input-form" onSubmit={handleSendMessage}>
-                <input
-                  type="text"
-                  placeholder={selectedImage ? 'Add a caption...' : 'Type a message...'}
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  disabled={isSending}
-                  autoFocus
-                />
-                <button
-                  type="submit"
-                  className="wa-send-btn"
-                  title="Send message"
-                  disabled={isSending || (!inputText.trim() && !selectedImage)}
-                >
-                  {isSending ? (
-                    <span className="wa-spinner">⏳</span>
-                  ) : (
-                    <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
-                      <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-                    </svg>
-                  )}
-                </button>
-              </form>
-            </footer>
-          </>
-        ) : (
-          /* Empty Welcome Screen */
-          <div className="wa-empty-chat-pane">
-            <div className="wa-welcome-content">
-              <div className="wa-welcome-hero-icon">💬</div>
-              <h2>WhatsApp Web Live</h2>
-              <p>
-                Connected to <strong>MongoDB</strong> database and <strong>Cloudinary</strong> for images.
-              </p>
-              <div className="wa-welcome-features">
-                <div className="wa-feature-card">
-                  <span>📅</span>
-                  <strong>Date & Time</strong>
-                  <p>Organized by day and precise timestamps</p>
-                </div>
-                <div className="wa-feature-card">
-                  <span>👤</span>
-                  <strong>Sender Names</strong>
-                  <p>Clearly identified for every incoming contact</p>
-                </div>
-                <div className="wa-feature-card">
-                  <span>☁️</span>
-                  <strong>Cloudinary Images</strong>
-                  <p>Instant upload with high-res previews</p>
-                </div>
-              </div>
-              <button
-                className="wa-btn-primary"
-                onClick={() => setShowNewChatModal(true)}
-              >
-                + Start a New Chat
-              </button>
-            </div>
-          </div>
-        )}
-      </main>
-
-      {/* 3. Modal: New Chat */}
-      {showNewChatModal && (
-        <div className="wa-modal-backdrop" onClick={() => setShowNewChatModal(false)}>
-          <div className="wa-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="wa-modal-header">
-              <h3>Start New Chat</h3>
-              <button className="wa-close-btn" onClick={() => setShowNewChatModal(false)}>
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleStartNewChat}>
-              <div className="wa-form-group">
-                <label>Phone Number (with country code):</label>
-                <input
-                  type="text"
-                  placeholder="+923001234567 or 18774134258"
-                  value={newChatPhone}
-                  onChange={(e) => setNewChatPhone(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-              <div className="wa-form-group">
-                <label>Contact Name (Optional):</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Ali Khan, Payoneer, Client"
-                  value={newChatName}
-                  onChange={(e) => setNewChatName(e.target.value)}
-                />
-              </div>
-              <div className="wa-modal-actions">
-                <button
-                  type="button"
-                  className="wa-btn-secondary"
-                  onClick={() => setShowNewChatModal(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="wa-btn-primary">
-                  Open Chat
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 4. Modal: Fullscreen Image Lightbox */}
-      {previewModalImage && (
-        <div className="wa-lightbox-backdrop" onClick={() => setPreviewModalImage(null)}>
-          <div className="wa-lightbox-content" onClick={(e) => e.stopPropagation()}>
-            <img src={previewModalImage} alt="Fullscreen preview" />
-            <div className="wa-lightbox-actions">
-              <a
-                href={previewModalImage}
-                target="_blank"
-                rel="noreferrer"
-                download
-                className="wa-btn-secondary"
-              >
-                Open Full Size ↗
-              </a>
-              <button
-                className="wa-btn-primary"
-                onClick={() => setPreviewModalImage(null)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+        </aside>
+        {active ? <Conversation key={active.phone} contact={active} onBack={() => setSelected(null)}
+          onTemplates={() => setDialog({ kind: 'browse', phone: active.phone })}
+          onContactTools={() => setDialog({ kind: 'contact', contact: active, onChanged: inbox.refresh })}
+          onRead={inbox.refresh} onContactChange={saved => { setSelected(saved); inbox.refresh(); }} /> :
+          <section className="inbox-empty"><div>
+            <h2>Choose a conversation</h2><p>Open a chat to read messages, reply, or send a template.</p>
+            <button className="secondary" onClick={() => setDialog({ kind: 'new' })}>Start a new chat</button>
+          </div></section>}
+      </main>}
+    {dialog?.kind === 'new' && <Modal title="New conversation" onClose={() => setDialog(null)}><NewChat onOpen={open} /></Modal>}
+    {dialog?.kind === 'contact' && <Modal title={label(dialog.contact)} onClose={() => setDialog(null)}>
+      <ContactTools key={dialog.contact.phone} phone={dialog.contact.phone} onChanged={dialog.onChanged} />
+    </Modal>}
+    {dialog?.kind === 'revision' && <Modal title={`Edit ${dialog.template.name}`} onClose={() => setDialog(null)}>
+      <TemplateRevision template={dialog.template} onSubmitted={result => {
+        setTemplateNotice(`${result.name} changes submitted for Meta review.`);
+        setDialog(null);
+        catalog.sync();
+      }} />
+    </Modal>}
+    {dialog?.kind === 'create-template' && <Modal title="New WhatsApp template" onClose={() => setDialog(null)}>
+      <TemplateEditor onSubmitted={result => {
+        setTemplateNotice(`${result.name} submitted · ${result.status || 'Awaiting Meta review'}`);
+        setDialog(null);
+        catalog.sync();
+      }} />
+    </Modal>}
+    {dialog?.kind === 'browse' && <Modal title="Choose a template" wide onClose={() => setDialog(null)}>
+      <TemplateLibrary catalog={catalog} onSelect={template => setDialog({ kind: 'template', phone: dialog.phone, template })} />
+    </Modal>}
+    {dialog?.kind === 'template' && <Modal title={dialog.template.name} onClose={() => setDialog(null)}>
+      {!dialog.phone && ['UTILITY', 'MARKETING'].includes(dialog.template.category) &&
+        ['APPROVED', 'REJECTED', 'PAUSED'].includes(dialog.template.status) &&
+        <button className="secondary edit-template" onClick={() => setDialog({ kind: 'revision', template: dialog.template })}>Edit template</button>}
+      <TemplateComposer key={`${dialog.template.name}:${dialog.template.language}`} phone={dialog.phone}
+        template={catalog.items.find(item => item.name === dialog.template.name && item.language === dialog.template.language) || dialog.template}
+        onSent={message => {
+          open({ phone: message.to });
+          window.dispatchEvent(new Event('whatsapp_refresh'));
+        }} />
+    </Modal>}
+  </div>;
 }

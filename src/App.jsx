@@ -1,66 +1,54 @@
-import React, { useState, useEffect } from 'react';
-import './App.css';
+import { useCallback, useEffect, useState } from 'react';
 import ChatDashboard from './components/ChatDashboard';
-import SplashScreen from './components/SplashScreen';
+import { errorText, getSession, storePassword } from './services/whatsapp';
+import './App.css';
 
-function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    // If no password is configured, default to authenticated
-    const configuredPassword = import.meta.env.VITE_DASHBOARD_PASSWORD;
-    if (!configuredPassword) return true;
-    return sessionStorage.getItem('chat_dashboard_auth') === 'true';
-  });
-  const [passwordInput, setPasswordInput] = useState('');
-  const [error, setError] = useState('');
-  const [showSplash, setShowSplash] = useState(true);
+export default function App() {
+  const [session, setSession] = useState({ state: 'checking' });
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setShowSplash(false);
-    }, 1500);
-    return () => clearTimeout(timer);
+  const check = useCallback(async (candidate, signal) => {
+    try {
+      const result = await getSession(candidate, signal);
+      if (signal?.aborted) return;
+      if (candidate !== undefined) storePassword(candidate);
+      setSession({ state: 'ready', passwordRequired: result.passwordRequired });
+    } catch (error) {
+      if (signal?.aborted) return;
+      if (error.response?.status === 401) {
+        storePassword('');
+        setSession({ state: 'locked', error: candidate ? 'That password was not accepted.' : '' });
+      } else {
+        setSession({ state: 'offline', error: errorText(error, 'Unable to reach WhatsApp Live.') });
+      }
+    }
   }, []);
 
-  const handleLogin = (e) => {
-    e.preventDefault();
-    const correctPassword = import.meta.env.VITE_DASHBOARD_PASSWORD;
-    if (!correctPassword || passwordInput === correctPassword) {
-      setIsAuthenticated(true);
-      sessionStorage.setItem('chat_dashboard_auth', 'true');
-      setError('');
-    } else {
-      setError('Incorrect Password!');
-    }
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => check(undefined, controller.signal), 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [check]);
 
-  if (showSplash) {
-    return <SplashScreen />;
-  }
+  if (session.state === 'ready') return <ChatDashboard onLogout={session.passwordRequired ? () => {
+    storePassword('');
+    setSession({ state: 'locked' });
+  } : undefined} />;
 
-  if (!isAuthenticated) {
-    return (
-      <div className="login-container">
-        <form className="login-form" onSubmit={handleLogin}>
-          <h2>WhatsApp Live Chat</h2>
-          <p>Please enter password to access dashboard</p>
-          <input
-            type="password"
-            placeholder="Enter Password"
-            value={passwordInput}
-            onChange={(e) => setPasswordInput(e.target.value)}
-          />
-          {error && <p className="error-text">{error}</p>}
-          <button type="submit">Access Dashboard</button>
-        </form>
-      </div>
-    );
-  }
-
-  return (
-    <div className="App">
-      <ChatDashboard />
-    </div>
-  );
+  return <main className="login-container">
+    <form className="login-form" onSubmit={async event => {
+      event.preventDefault();
+      setBusy(true);
+      await check(session.state === 'locked' ? input : undefined);
+      setInput('');
+      setBusy(false);
+    }}>
+      <h2>WhatsApp Live</h2>
+      {session.state === 'checking' && <p>Connecting to your workspace…</p>}
+      {session.state === 'locked' && <input aria-label="Dashboard password" type="password" autoComplete="current-password" placeholder="Dashboard password" value={input} onChange={event => setInput(event.target.value)} required />}
+      {session.error && <p className="error-text" role="alert">{session.error}</p>}
+      {session.state !== 'checking' && <button disabled={busy}>{busy ? 'Connecting…' : session.state === 'locked' ? 'Sign in' : 'Try again'}</button>}
+    </form>
+  </main>;
 }
-
-export default App;

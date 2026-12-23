@@ -1,74 +1,88 @@
 import axios from 'axios';
 import { io } from 'socket.io-client';
 
-export const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/messages';
-// For Socket.io: if VITE_SOCKET_URL is set, use it; otherwise use current origin or localhost:5000 in dev
-export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || (
-    /^https?:\/\//i.test(API_BASE)
-        ? new URL(API_BASE).origin
-        : window.location.hostname === 'localhost'
-            ? 'http://localhost:5000'
-            : window.location.origin
+const apiBase = import.meta.env.VITE_API_BASE_URL || '/api/messages';
+const api = axios.create({ baseURL: apiBase, timeout: 25000 });
+const socketUrl = import.meta.env.VITE_SOCKET_URL || (
+    /^https?:\/\//i.test(apiBase) ? new URL(apiBase).origin :
+        import.meta.env.DEV ? 'http://localhost:5000' : undefined
 );
+const authKey = 'whatsapp_dashboard_password';
+const password = () => sessionStorage.getItem(authKey) || '';
 
-// Initialize real-time Socket.io client with auto reconnect
-export const socket = io(SOCKET_URL, {
-    transports: ['websocket', 'polling'],
-    reconnection: true,
-    reconnectionAttempts: Infinity,
-    reconnectionDelay: 1000,
-    timeout: 10000
+api.interceptors.request.use(config => {
+    const current = password();
+    if (current && !config.headers.has('x-dashboard-password')) config.headers.set('x-dashboard-password', current);
+    return config;
 });
 
-// Fetch all conversations
-export const getConversations = async () => {
-    const res = await axios.get(`${API_BASE}/conversations`);
-    return res.data;
+export const socket = io(socketUrl || window.location.origin, {
+    autoConnect: false,
+    auth: callback => callback({ password: password() }),
+    timeout: 8000
+});
+
+export const canConnectLive = Boolean(socketUrl);
+const response = promise => promise.then(result => result.data);
+
+export function errorText(error, fallback = 'The workspace could not reach the server.') {
+    const message = error.response?.data?.error;
+    return typeof message === 'string' ? message : fallback;
+}
+
+export const getSession = (candidate, signal) => response(api.get('/session', {
+    headers: candidate === undefined ? {} : { 'x-dashboard-password': candidate },
+    signal
+}));
+export const storePassword = value => {
+    if (value) sessionStorage.setItem(authKey, value);
+    else sessionStorage.removeItem(authKey);
 };
-
-// Fetch chat messages for a specific phone number
-export const getChatHistory = async (phone) => {
-    const res = await axios.get(`${API_BASE}/messages/${phone}`);
-    return res.data;
+export const getConversations = signal => response(api.get('/conversations', { signal }));
+export const getChatHistory = (phone, before, signal) => response(api.get(`/messages/${encodeURIComponent(phone)}`, {
+    params: { before, limit: 45 }, signal
+}));
+export const markChatRead = (phone, through, signal) => api.post(`/conversations/${encodeURIComponent(phone)}/read`, { through }, { signal });
+export const getMessageMedia = (id, signal) => response(api.get(`/media/${id}`, { signal, responseType: 'blob' }));
+export const sendTextMessage = (to, text) => response(api.post('/messages', { to, text }));
+export const sendMediaMessage = (to, file, text) => {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('to', to);
+    body.append('text', text);
+    return response(api.post('/messages/send-media', body, { timeout: 65000 }));
 };
-
-// Send a plain text message
-export const sendTextMessage = async (to, text, senderName = 'Admin') => {
-    const res = await axios.post(`${API_BASE}/messages`, {
-        to,
-        from: 'me',
-        senderName,
-        text,
-        type: 'text',
-        direction: 'outgoing'
-    });
-    return res.data;
-};
-
-// Send an image message (uploaded to Cloudinary by backend)
-export const sendImageMessage = async (to, imageFile, caption = '', senderName = 'Admin') => {
-    const formData = new FormData();
-    formData.append('image', imageFile);
-    formData.append('to', to);
-    formData.append('from', 'me');
-    formData.append('senderName', senderName);
-    formData.append('text', caption);
-    formData.append('direction', 'outgoing');
-
-    const res = await axios.post(`${API_BASE}/messages/send-image`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-    });
-    return res.data;
-};
-
-// Delete a message
-export const deleteLocalMessage = async (messageId) => {
-    const res = await axios.delete(`${API_BASE}/messages/${messageId}`);
-    return res.data;
-};
-
-// Save / update contact details
-export const saveContact = async (phone, name) => {
-    const res = await axios.post(`${API_BASE}/contacts`, { phone, name });
-    return res.data;
+export const deleteLocalMessage = id => api.delete(`/messages/${encodeURIComponent(id)}`);
+export const saveContact = (phone, name) => response(api.post('/contacts', { phone, name }));
+export const getTemplatePage = (after, signal) => response(api.get('/templates', { params: { after }, signal }));
+function withImage(fields, image) {
+    if (!image) return fields;
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+        body.append(key, typeof value === 'string' ? value : JSON.stringify(value));
+    }
+    body.append('image', image);
+    return body;
+}
+export const sendTemplateMessage = (to, name, language, values, image) =>
+    response(api.post('/templates/send', withImage({ to, name, language, values }, image), { timeout: 65000 }));
+export const submitTemplate = (fields, image) =>
+    response(api.post('/templates', withImage(fields, image), { timeout: 65000 }));
+export const reviseTemplate = (id, fields, image) =>
+    response(api.post(`/templates/${encodeURIComponent(id)}/revision`, withImage(fields, image), { timeout: 65000 }));
+export const getBusinessOverview = signal => response(api.get('/business', { signal }));
+export const saveBusinessProfile = (fields, image) =>
+    response(api.post('/business/profile', withImage(fields, image), { timeout: 65000 }));
+export const getContacts = (q, page, signal) => response(api.get('/contacts', { params: { q, page }, signal }));
+export const getContactDetails = (phone, signal) => response(api.get(`/contacts/${encodeURIComponent(phone)}`, { signal }));
+export const updateContactDetails = (phone, fields) => response(api.post(`/contacts/${encodeURIComponent(phone)}/details`, fields));
+export const addContactNote = (phone, text) => response(api.post(`/contacts/${encodeURIComponent(phone)}/notes`, { text }));
+export const getCampaigns = signal => response(api.get('/campaigns', { signal }));
+export const createCampaign = fields => response(api.post('/campaigns', fields));
+export const changeCampaign = (id, action, runAt) => response(api.post(`/campaigns/${id}/action`, { action, runAt }));
+export const getRules = signal => response(api.get('/automations', { signal }));
+export const saveRule = fields => response(api.post('/automations', fields));
+export const mediaLink = url => {
+    if (!url) return '';
+    return /^https?:\/\//i.test(url) ? url : '';
 };
