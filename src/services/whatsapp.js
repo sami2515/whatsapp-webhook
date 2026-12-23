@@ -4,9 +4,11 @@ import { io } from 'socket.io-client';
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/messages';
 // For Socket.io: if VITE_SOCKET_URL is set, use it; otherwise use current origin or localhost:5000 in dev
 export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || (
-    typeof window !== 'undefined' && window.location.hostname === 'localhost'
-        ? 'http://localhost:5000'
-        : (import.meta.env.VITE_API_BASE_URL || window.location.origin)
+    /^https?:\/\//i.test(API_BASE)
+        ? new URL(API_BASE).origin
+        : window.location.hostname === 'localhost'
+            ? 'http://localhost:5000'
+            : window.location.origin
 );
 
 // Initialize real-time Socket.io client with auto reconnect

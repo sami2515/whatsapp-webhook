@@ -38,7 +38,9 @@ export const uploadImageToCloudinary = async (file, folder = 'whatsapp_messages'
                     resource_type: 'auto'
                 });
                 // Clean up local temp file if created by multer
-                try { fs.unlinkSync(file.path); } catch (_) {}
+                try { fs.unlinkSync(file.path); } catch (err) {
+                    console.warn('[Storage] Could not remove temporary upload:', err.message);
+                }
                 return {
                     url: result.secure_url,
                     publicId: result.public_id

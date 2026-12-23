@@ -57,12 +57,12 @@ router.get('/webhook', (req, res) => {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
-    const verifyToken = process.env.WEBHOOK_VERIFY_TOKEN;
+    const verifyToken = process.env.WEBHOOK_VERIFY_TOKEN || process.env.VERIFY_TOKEN;
 
-    if (mode === 'subscribe' && token === verifyToken) {
+    if (verifyToken && mode === 'subscribe' && token === verifyToken) {
         return res.status(200).send(challenge);
     }
-    return res.status(200).send('Webhook endpoint active');
+    return res.sendStatus(403);
 });
 
 router.post('/webhook', handleWebhook);

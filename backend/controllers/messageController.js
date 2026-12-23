@@ -1,6 +1,7 @@
 import Message from '../models/Message.js';
 import Contact from '../models/Contact.js';
 import { uploadImageToCloudinary } from '../config/cloudinary.js';
+import { sendWhatsAppMessage } from '../services/metaWhatsApp.js';
 
 // Helper to get socket.io instance attached to app
 const getIO = (req) => req.app.get('io');
@@ -117,30 +118,21 @@ export const getMessagesForContact = async (req, res) => {
  */
 export const createMessage = async (req, res) => {
     try {
-        const {
-            to,
-            from = 'me',
-            senderName = 'Admin',
-            text = '',
-            mediaUrl = '',
-            type = 'text',
-            direction = 'outgoing'
-        } = req.body;
+        const { to, senderName = 'Admin', text = '' } = req.body;
 
         if (!to) return res.status(400).json({ error: 'Recipient "to" is required' });
-        if (!text && !mediaUrl) return res.status(400).json({ error: 'Message text or mediaUrl is required' });
+        if (!text.trim()) return res.status(400).json({ error: 'Message text is required' });
 
-        const messageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 8)}`;
+        const { messageId, recipient } = await sendWhatsAppMessage({ to, text: text.trim() });
 
         const newMessage = await Message.create({
-            from,
-            to,
+            from: process.env.PHONE_NUMBER_ID,
+            to: recipient,
             senderName,
-            text,
-            mediaUrl,
-            type: mediaUrl ? 'image' : type,
-            direction,
-            status: direction === 'outgoing' ? 'sent' : 'received',
+            text: text.trim(),
+            type: 'text',
+            direction: 'outgoing',
+            status: 'sent',
             messageId,
             timestamp: new Date()
         });
@@ -149,13 +141,13 @@ export const createMessage = async (req, res) => {
         const io = getIO(req);
         if (io) {
             io.emit('new_message', newMessage);
-            io.emit('conversation_updated', { phone: to, lastMessage: newMessage });
+            io.emit('conversation_updated', { phone: recipient, lastMessage: newMessage });
         }
 
         res.status(201).json(newMessage);
     } catch (err) {
         console.error('[createMessage Error]', err);
-        res.status(500).json({ error: 'Failed to create message' });
+        res.status(err.status || 500).json({ error: err.message || 'Failed to send message' });
     }
 };
 
@@ -164,7 +156,7 @@ export const createMessage = async (req, res) => {
  */
 export const uploadAndSendMessage = async (req, res) => {
     try {
-        const { to, from = 'me', senderName = 'Admin', text = '', direction = 'outgoing' } = req.body;
+        const { to, senderName = 'Admin', text = '' } = req.body;
         const file = req.file;
 
         if (!to) return res.status(400).json({ error: 'Recipient "to" is required' });
@@ -174,19 +166,20 @@ export const uploadAndSendMessage = async (req, res) => {
         const uploadResult = await uploadImageToCloudinary(file, 'whatsapp_messages');
         const mediaUrl = uploadResult?.url || '';
         const cloudinaryPublicId = uploadResult?.publicId || '';
+        if (!mediaUrl) return res.status(500).json({ error: 'Image upload failed' });
 
-        const messageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 8)}`;
+        const { messageId, recipient } = await sendWhatsAppMessage({ to, text, imageUrl: mediaUrl });
 
         const newMessage = await Message.create({
-            from,
-            to,
+            from: process.env.PHONE_NUMBER_ID,
+            to: recipient,
             senderName,
             text,
             mediaUrl,
             cloudinaryPublicId,
             type: 'image',
-            direction,
-            status: direction === 'outgoing' ? 'sent' : 'received',
+            direction: 'outgoing',
+            status: 'sent',
             messageId,
             timestamp: new Date()
         });
@@ -195,13 +188,13 @@ export const uploadAndSendMessage = async (req, res) => {
         const io = getIO(req);
         if (io) {
             io.emit('new_message', newMessage);
-            io.emit('conversation_updated', { phone: to, lastMessage: newMessage });
+            io.emit('conversation_updated', { phone: recipient, lastMessage: newMessage });
         }
 
         res.status(201).json(newMessage);
     } catch (err) {
         console.error('[uploadAndSendMessage Error]', err);
-        res.status(500).json({ error: 'Failed to upload image and send message' });
+        res.status(err.status || 500).json({ error: err.message || 'Failed to send image' });
     }
 };
 
@@ -211,6 +204,25 @@ export const uploadAndSendMessage = async (req, res) => {
 export const handleWebhook = async (req, res) => {
     try {
         const body = req.body;
+
+        // Meta sends delivery receipts in `statuses`, separately from incoming messages.
+        const changes = (body?.entry || []).flatMap(entry => entry.changes || []);
+        let handledStatus = false;
+        for (const change of changes) {
+            for (const receipt of change.value?.statuses || []) {
+                if (!receipt.id || !['sent', 'delivered', 'read', 'failed'].includes(receipt.status)) continue;
+                handledStatus = true;
+                const existing = await Message.findOne({ messageId: receipt.id, direction: 'outgoing' });
+                if (!existing) continue;
+                const rank = { sent: 1, delivered: 2, read: 3 };
+                if (receipt.status !== 'failed' && (rank[receipt.status] || 0) <= (rank[existing.status] || 0)) continue;
+                existing.status = receipt.status;
+                await existing.save();
+                getIO(req)?.emit('message_status', { messageId: existing.messageId, status: existing.status });
+                if (receipt.status === 'failed') console.error('[Meta delivery failed]', receipt.id, receipt.errors || []);
+            }
+        }
+        if (handledStatus) return res.status(200).json({ success: true });
 
         // Meta WhatsApp Cloud API format or custom direct payload
         let from, to, senderName, text, mediaUrl, type = 'text', messageId;
@@ -229,7 +241,8 @@ export const handleWebhook = async (req, res) => {
             } else if (m.type === 'image') {
                 type = 'image';
                 text = m.image?.caption || '';
-                mediaUrl = m.image?.id || '';
+                // A media ID is not a browser image URL.
+                mediaUrl = '';
             } else {
                 text = `[${m.type} message]`;
             }
@@ -277,7 +290,7 @@ export const handleWebhook = async (req, res) => {
         return res.status(200).json({ success: true, message: savedMessage });
     } catch (err) {
         console.error('[handleWebhook Error]', err);
-        return res.status(200).json({ error: 'Webhook processing completed' });
+        return res.status(500).json({ error: 'Webhook processing failed' });
     }
 };
 

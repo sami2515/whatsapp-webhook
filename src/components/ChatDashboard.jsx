@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import EmojiPicker from 'emoji-picker-react';
 import {
   socket,
@@ -33,10 +33,31 @@ export default function ChatDashboard() {
   const fileInputRef = useRef(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
+  const loadConversations = useCallback(async () => {
+    try {
+      const data = await getConversations();
+      if (Array.isArray(data)) setConversations(data);
+    } catch (err) {
+      console.error('Failed to load conversations:', err);
+    }
+  }, []);
+
+  const loadMessages = useCallback(async (phone) => {
+    try {
+      const data = await getChatHistory(phone);
+      if (Array.isArray(data)) setMessages(data);
+    } catch (err) {
+      console.error('Failed to load messages for', phone, err);
+    }
+  }, []);
+
   // 1. Setup Socket.io real-time connection and listeners
   useEffect(() => {
     const onConnect = () => setIsConnected(true);
     const onDisconnect = () => setIsConnected(false);
+    const onStatus = ({ messageId, status }) => {
+      setMessages((prev) => prev.map((msg) => msg.messageId === messageId ? { ...msg, status } : msg));
+    };
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
@@ -67,45 +88,31 @@ export default function ChatDashboard() {
 
     socket.on('new_message', onNewMessage);
     socket.on('message_deleted', onMessageDeleted);
+    socket.on('message_status', onStatus);
 
     return () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('new_message', onNewMessage);
       socket.off('message_deleted', onMessageDeleted);
+      socket.off('message_status', onStatus);
     };
-  }, []);
+  }, [loadConversations]);
 
-  // 2. Fetch conversations
-  const loadConversations = async () => {
-    try {
-      const data = await getConversations();
-      if (Array.isArray(data)) {
-        setConversations(data);
-      }
-    } catch (err) {
-      console.error('Failed to load conversations:', err);
-    }
-  };
-
+  // 2. Fetch conversations and current chat even if Socket.io is unavailable.
   useEffect(() => {
-    loadConversations();
-    // 10s fallback interval
-    const interval = setInterval(loadConversations, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    const initialLoad = setTimeout(loadConversations, 0);
+    const interval = setInterval(() => {
+      loadConversations();
+      if (activeChat) loadMessages(activeChat);
+    }, 10000);
+    return () => {
+      clearTimeout(initialLoad);
+      clearInterval(interval);
+    };
+  }, [activeChat, loadConversations, loadMessages]);
 
   // 3. Load chat history when active chat changes
-  const loadMessages = async (phone) => {
-    try {
-      const data = await getChatHistory(phone);
-      if (Array.isArray(data)) {
-        setMessages(data);
-      }
-    } catch (err) {
-      console.error('Failed to load messages for', phone, err);
-    }
-  };
 
   const handleSelectChat = (conv) => {
     setActiveChat(conv.phone);
@@ -128,7 +135,7 @@ export default function ChatDashboard() {
     if (!showScrollBottom) {
       scrollToBottom('smooth');
     }
-  }, [messages.length]);
+  }, [messages.length, showScrollBottom]);
 
   const handleScroll = () => {
     if (!messagesContainerRef.current) return;
@@ -182,7 +189,12 @@ export default function ChatDashboard() {
       await loadConversations();
     } catch (err) {
       console.error('Error sending message:', err);
-      alert('Failed to send message. Please check backend connection.');
+      setInputText(textToSend);
+      if (imageToSend) {
+        setSelectedImage(imageToSend);
+        setImagePreviewUrl(URL.createObjectURL(imageToSend));
+      }
+      alert(err.response?.data?.error || 'Failed to send message. Please check backend connection.');
     } finally {
       setIsSending(false);
     }
@@ -203,14 +215,19 @@ export default function ChatDashboard() {
   // 8. Start new chat
   const handleStartNewChat = async (e) => {
     e.preventDefault();
-    const phone = newChatPhone.trim().replace(/\s+/g, '');
-    if (!phone) return;
+    const phone = newChatPhone.replace(/\D/g, '');
+    if (!/^\d{8,15}$/.test(phone)) {
+      alert('Enter a phone number with country code, for example 923001234567.');
+      return;
+    }
 
     const name = newChatName.trim();
     if (name) {
       try {
         await saveContact(phone, name);
-      } catch (_) {}
+      } catch (err) {
+        console.error('Failed to save contact:', err);
+      }
     }
 
     const newConv = {
@@ -301,7 +318,7 @@ export default function ChatDashboard() {
             <h1 className="wa-app-title">WhatsApp Live</h1>
             <div className={`wa-status-pill ${isConnected ? 'online' : 'offline'}`}>
               <span className="wa-status-dot"></span>
-              {isConnected ? 'Connected' : 'Reconnecting...'}
+              {isConnected ? 'Live updates connected' : 'Live updates offline'}
             </div>
           </div>
           <button
@@ -472,8 +489,8 @@ export default function ChatDashboard() {
                                 {formatTime(msg.timestamp || msg.createdAt)}
                               </span>
                               {isOutgoing && (
-                                <span className="wa-bubble-status" title={msg.status}>
-                                  ✓✓
+                                <span className="wa-bubble-status" title={msg.status === 'sent' ? 'Accepted by Meta' : msg.status}>
+                                  {msg.status === 'failed' ? '⚠' : msg.status === 'read' || msg.status === 'delivered' ? '✓✓' : '✓'}
                                 </span>
                               )}
                               <button
