@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { callBridge, getStudyQuestions, testTayarUrl } from './testTayarBridge.js';
 
 const home = 'https://testtayar.pk';
-const profile = home + '/profile';
+const profile = home + '/profile#whatsapp';
 const support = 'https://wa.me/923182402515';
 
 export const studyOptions = [
@@ -16,6 +16,17 @@ export const studyOptions = [
 const optionIds = new Set(studyOptions.map(([id]) => id));
 const replyActions = {
     tt_menu: { action: 'menu' },
+    tt_progress: { action: 'progress_menu' },
+    tt_check_link: { action: 'check_link' },
+    tt_typing: { action: 'progress', query: 'wpm' },
+    tt_quiz: { action: 'progress', query: 'quiz' },
+    tt_certificates: { action: 'certificates' },
+    tt_subjects: { action: 'subjects' },
+    tt_papers: { action: 'directory', query: 'papers' },
+    tt_guides: { action: 'directory', query: 'guides' },
+    tt_typing_practice: { action: 'directory', query: 'typing' },
+    tt_notes: { action: 'notes' },
+    handoff: { action: 'handoff' },
     tt_next: { action: 'navigate', query: 'next' },
     tt_previous: { action: 'navigate', query: 'previous' }
 };
@@ -25,17 +36,21 @@ function replyButtons(text, buttons) {
         buttons: buttons.map(([id, title]) => ({ type: 'reply', reply: { id, title } }))
     } };
 }
-function urlButton(text, label, url) {
-    return { type: 'cta_url', body: { text }, action: {
-        name: 'cta_url', parameters: { display_text: label, url }
-    } };
-}
 function withButtons(text, buttons = [mainMenu]) {
     const fallback = buttons.map(([, title]) => title).join(' / ');
     return { text: text + '\n\n' + 'Reply ' + fallback, interactiveChoices: [replyButtons(text, buttons)] };
 }
 function withUrl(text, label, url) {
-    return { text: text + '\n\n' + url, interactiveChoices: [urlButton(text, label, url)] };
+    return withButtons(text + '\n\n*' + label + '*\n' + url);
+}
+function listMessage(text, button, sections, header) {
+    return { type: 'list', ...(header ? { header } : {}), body: { text }, action: {
+        button,
+        sections: sections.map(([title, rows]) => ({
+            title,
+            rows: rows.map(([id, title, description]) => ({ id, title, ...(description ? { description } : {}) }))
+        }))
+    } };
 }
 const subjects = [
     [/\b(?:computer(?: science| knowledge)?|computers|it)\b/i, 'Computer'],
@@ -67,16 +82,23 @@ export function studyInput(message) {
     if (linkCommand(text)) return { action: 'verify', locale: 'en', code: linkCode(text) };
     if (message.type === 'interactive') {
         const payload = message.interactive;
-        if (payload?.type === 'button_reply') {
-            const id = payload.button_reply?.id;
-            return typeof id === 'string' && Object.hasOwn(replyActions, id) ? { ...replyActions[id], locale: 'en' } : null;
+        let id;
+        switch (payload?.type) {
+            case 'button_reply': id = payload.button_reply?.id; break;
+            case 'list_reply': id = payload.list_reply?.id; break;
+            case 'nfm_reply':
+                try { id = JSON.parse(payload.nfm_reply?.response_json || '{}')?.choice; }
+                catch { return { action: 'menu', locale: 'en' }; }
+                return optionIds.has(id) ? { action: id, locale: 'en' } : { action: 'menu', locale: 'en' };
+            default: return null;
         }
-        let action = payload?.list_reply?.id;
-        if (payload?.type === 'nfm_reply') {
-            try { action = JSON.parse(payload.nfm_reply?.response_json || '{}').choice; }
-            catch { return null; }
+        if (typeof id !== 'string') return null;
+        if (Object.hasOwn(replyActions, id)) return { ...replyActions[id], locale: 'en' };
+        if (payload.type === 'list_reply' && optionIds.has(id)) return { action: id, locale: 'en' };
+        if (payload.type === 'list_reply' && subjectRows.some(([rowId]) => rowId === id)) {
+            return { action: 'sample_mcqs', query: Object.keys(subjectSlugs).find(subject => 'tt_subject_' + subjectSlugs[subject] === id), locale: 'en' };
         }
-        return optionIds.has(action) ? { action, locale: 'en' } : null;
+        return null;
     }
     const trimmed = redactLink(text).trim()
         .replace(/^Study help\r?\nPage: https:\/\/testtayar\.pk\/[^\s]+$/i, 'Study help');
@@ -87,9 +109,12 @@ export function studyInput(message) {
     const result = action => ({ action, locale });
     if (/^(?:agent|human|support|talk to support|human support|talk to (?:an? )?(?:agent|human)|support se baat)$/i.test(query)) return result('handoff');
     if (/^(?:stop|unsubscribe|opt out|opt-out)$/i.test(query)) return result('opt_out');
-    const byNumber = ['find', 'current_affairs', 'progress_menu', 'account', 'app', 'handoff'][Number(chosen) - 1];
+    if (/^(?:done|verified|linked|check verification|check (?:my )?link|verify ho (?:gaya|gya)|ho g(?:aya|ya))[!.? ]*$/i.test(query)) return result('check_link');
+    if (/^(?:my )?(?:progress(?: menu)?|progress & certificates|view progress)[!.? ]*$/i.test(query)) return result('progress_menu');
+    if (/^(?:find study material|mcqs|subjects)[!.? ]*$/i.test(query)) return result('find');
+    const byNumber = studyOptions[Number(chosen) - 1]?.[0];
     if (/^[1-6]$/.test(chosen)) return result(byNumber);
-    if (/^[\p{P}\p{S}\s]+$/u.test(query) || /^(?:hi|hello|hey|(?:main |show |open )?menu|start|help|study help|a(?:s+)?s?alam(?:[ -]o)?(?:[ -]alaikum)?|salam)[!.? ]*$/i.test(query)) return result('menu');
+    if (/^[\p{P}\p{S}\s]+$/u.test(query) || /^(?:hi|hello|hey|(?:main |show |open )?menu|main m(?:e|a|aa)nu|start|help|study help|a(?:s+)?s?alam(?:[ -]o)?(?:[ -]alaikum)?|salam)[!.? ]*$/i.test(query)) return result('menu');
     if (/\b(?:who are you|(?:ap|aap|tum) (?:kon|kaun|koun) (?:ho|hain)|website .{0,35}(?:available|kya)|what (?:is|s) available|what can (?:i|you) do)\b/i.test(query)) return result('about');
     if (/\b(?:notes?|pdfs?|handouts?|compendium|study material)\b/i.test(query) &&
         !/\b(?:current affairs|download (?:the )?app)\b/i.test(query)) return result('notes');
@@ -126,15 +151,11 @@ export function menuReply(locale) {
     const text = locale === 'ur' ? 'Papers, MCQs ya apni progress dekhne ke liye menu kholein. Aap apna sawal bhi likh sakte hain.' :
         'Find exam material, check your progress or get help from the TestTayar team. Open the menu or type your question.';
     const fallback = '*TestTayar Study Help*\n\n' + text + '\n\n' + studyOptions.map(([, title], i) => `${i + 1}. ${title}`).join('\n');
-    const rows = studyOptions.map(([id, title, description]) => ({ id, title, description }));
     const header = { type: 'text', text: 'TestTayar Study Help' };
-    const list = { type: 'list', header, body: { text }, action: {
-        button: locale === 'ur' ? 'Menu kholein' : 'Explore Study Help',
-        sections: [
-            { title: locale === 'ur' ? 'Tayari' : 'Exam preparation', rows: rows.slice(0, 2) },
-            { title: locale === 'ur' ? 'Account aur madad' : 'Account & support', rows: rows.slice(2) }
-        ]
-    } };
+    const list = listMessage(text, 'Open Main Menu', [
+        [locale === 'ur' ? 'Tayari' : 'Exam preparation', studyOptions.slice(0, 2)],
+        [locale === 'ur' ? 'Account aur madad' : 'Account & support', studyOptions.slice(2)]
+    ], header);
     const flowId = process.env.TESTTAYAR_FLOW_ID;
     const flow = /^\d+$/.test(flowId || '') ? { type: 'flow', header, body: { text }, action: {
         name: 'flow', parameters: {
@@ -142,7 +163,7 @@ export function menuReply(locale) {
             flow_action: 'navigate', flow_action_payload: { screen: 'STUDY_HELP' }
         }
     } } : null;
-    return { text: fallback, interactiveChoices: [flow, list].filter(Boolean) };
+    return { text: fallback, interactiveChoices: [list, flow].filter(Boolean) };
 }
 
 const clean = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -189,10 +210,10 @@ function searchState(query, previous, navigation) {
 
 async function searchReply(action, query, previous, ur, bridge) {
     const navigation = action === 'navigate';
-    if (navigation && !previous) return textResult(ur ? 'Pehle exam ya subject ka naam bhejein.' : 'First send an exam or subject to search.');
+    if (navigation && !previous?.lookup && !previous?.kind) return withButtons(ur ? 'Pehle exam ya subject ka naam bhejein.' : 'First send an exam or subject to search.');
     const state = searchState(query, previous, navigation);
     const response = await bridge({ action: 'search', query: state.lookup });
-    if (response.error || !Array.isArray(response.data?.items)) return textResult(unavailable(response.error, ur));
+    if (response.error || !Array.isArray(response.data?.items)) return withButtons(unavailable(response.error, ur));
     let items = response.data.items.filter(item => testTayarUrl(item?.url) && clean(item.title, 120));
     if (state.exam && state.kind === 'past papers') {
         const exam = state.exam.toLowerCase();
@@ -233,10 +254,10 @@ function questionList(questions) {
 
 async function affairsReply(query, ur, bridge) {
     const month = query?.match(/\b\d{4}-(?:0[1-9]|1[0-2])\b/)?.[0];
-    const filter = (query || '').replace(/\b(?:latest|recent|taza|taaza|current affairs|current events|news|mcqs|questions|show|give|me|meri|sirf|wale|please|for|about|of|in|ke|ki|ka|today)\b/gi, ' ')
+    const filter = (query || '').replace(/\b(?:latest|recent|taza|taaza|current affairs|current events|news|mcqs|questions|show|give|me|meri|sirf|wale|please|for|about|of|in|ke|ki|ka|today|kro|karo|do|bhejo|dikhao|ky|chahiye|chia|hai|ha|dijiye)\b/gi, ' ')
         .replace(/\b\d{4}-(?:0[1-9]|1[0-2])\b/g, ' ').replace(/[^\p{L}\p{N} -]/gu, ' ').replace(/\s+/g, ' ').trim();
     const result = await bridge({ action: 'current_affairs', ...(month ? { month } : {}), ...(filter ? { query: filter } : {}) });
-    if (result.error || !Array.isArray(result.data?.questions)) return textResult(unavailable(result.error, ur));
+    if (result.error || !Array.isArray(result.data?.questions)) return withButtons(unavailable(result.error, ur));
     const source = testTayarUrl(result.data.url) || home;
     const questions = result.data.questions.filter(item => clean(item?.question, 180) && clean(item?.answer, 90));
     const date = displayDate(questions[0]?.eventDate) || displayDate(questions[0]?.month) || displayDate(result.data.checkedAt);
@@ -252,6 +273,42 @@ const subjectSlugs = {
     science: 'everyday-science', physics: 'physics', chemistry: 'chemistry', biology: 'biology'
 };
 
+const subjectRows = Object.entries(subjectSlugs).slice(0, 8)
+    .map(([subject, slug]) => ['tt_subject_' + slug, subject.charAt(0).toUpperCase() + subject.slice(1), 'Open practice questions']);
+
+const directory = {
+    papers: ['Solved past papers', '/past-papers', 'Open past papers'],
+    guides: ['Job and exam guides', '/guides', 'Open guides'],
+    typing: ['Typing practice', '/typing-test', 'Open typing tests']
+};
+
+function studyMaterial(ur) {
+    const body = ur ? 'Category select karein ya apne exam aur subject ka naam bhejein.' :
+        'Choose a category or send the name of your exam and subject.';
+    return {
+        ...withButtons(body, [['tt_subjects', 'MCQ subjects'], mainMenu]),
+        interactiveChoices: [listMessage(body, 'Study material', [['Choose a category', [
+            ['tt_subjects', 'MCQ subjects', 'Choose a subject and see sample questions'],
+            ['tt_papers', 'Solved past papers', 'Find papers by exam or testing agency'],
+            ['tt_guides', 'Job and exam guides', 'Find application and preparation guides'],
+            ['tt_typing_practice', 'Typing tests', 'Practise for clerical and data-entry tests'],
+            ['tt_notes', 'Notes and PDFs', 'Ask Sami for material for your exam'],
+            mainMenu
+        ]]])]
+    };
+}
+
+function subjectMenu(ur) {
+    const body = ur ? 'MCQs ke liye subject select karein.' : 'Choose a subject to see sample questions.';
+    return {
+        ...withUrl(body, 'Browse all subjects', home + '/mcqs'),
+        interactiveChoices: [listMessage(body, 'Choose subject', [
+            ['Popular subjects', subjectRows],
+            ['Navigation', [['find', 'Study material'], mainMenu]]
+        ])]
+    };
+}
+
 async function sampleQuestions(subject, readQuestions) {
     if (!Object.hasOwn(subjectSlugs, subject)) return menuReply('en');
     const slug = subjectSlugs[subject];
@@ -264,33 +321,75 @@ async function sampleQuestions(subject, readQuestions) {
     return withUrl('Open the published ' + subject + ' practice questions.', 'Open MCQs', url);
 }
 
+const accountNav = [['tt_progress', 'Progress Menu'], mainMenu];
+const verifyNav = [['tt_check_link', 'Check verification'], mainMenu];
+
+function privateButtons(text, buttons = accountNav) {
+    return { ...withButtons(text, buttons), privateReply: true };
+}
+
+function progressMenu(ur, linked = false) {
+    const text = (linked ? '*WhatsApp linked*\n\n' : '') +
+        (ur ? 'Apna result dekhne ke liye option select karein.' : 'Choose the result you’d like to see.');
+    const rows = [
+        ['tt_typing', 'Typing Speed', 'Best speed and your latest typing result'],
+        ['tt_quiz', 'Latest Quiz', 'Your most recent MCQ quiz score'],
+        ['tt_certificates', 'Certificates', 'See your earned typing certificates']
+    ];
+    return {
+        text: text + '\n\n' + [...rows, mainMenu].map(([, title]) => '• ' + title).join('\n'),
+        privateReply: true,
+        interactiveChoices: [listMessage(text, 'View My Results', [['My results', rows], ['Navigation', [mainMenu]]])]
+    };
+}
+
+function verificationReply(ur, link, reason = '') {
+    const instructions = ur
+        ? '*WhatsApp verify karein*\nProfile link kholein, apna number save karein aur *Verify on WhatsApp* tap karein. Phir *Open WhatsApp to verify* tap karein aur tayyar message send karein.'
+        : '*Verify your WhatsApp number*\nOpen your signed-in profile, save your number and tap *Verify on WhatsApp*. Then tap *Open WhatsApp to verify* and send the prepared message.';
+    return privateButtons([reason, instructions, link].filter(Boolean).join('\n\n'), verifyNav);
+}
+
 async function accountReply(job, sender, code, ur, bridge) {
-    if (job.action === 'verify' && !code) {
-        return textResult(`Open your signed-in profile and send the new LINK message it prepares. ${profile}`, true);
-    }
-    const response = await bridge({ action: job.action, sender, ...(job.action === 'verify' ? { code } : {}) });
-    if (response.error) return textResult(unavailable(response.error, ur), true);
+    const isVerify = job.action === 'verify';
+    if (isVerify && !code) return verificationReply(ur, profile);
+    const action = ['progress_menu', 'check_link'].includes(job.action) ? 'progress' : job.action;
+    const response = await bridge({ action, sender, ...(isVerify ? { code } : {}) });
     const result = response.data;
+    if (response.error || !result) return privateButtons(unavailable(response.error, ur),
+        job.action === 'check_link' || isVerify ? verifyNav : accountNav);
     const link = protectedLink(result.profileUrl);
-    if (job.action === 'verify') {
-        if (result.status === 'linked') return textResult(`Your WhatsApp number is linked. Try “my typing speed” or “certificate”. ${link}`, true);
-        if (result.status === 'already_linked') return textResult('This number is connected to another TestTayar account. Disconnect it from that account before verifying here.', true);
-        if (result.status === 'invalid') return textResult(`This link is invalid or expired for this number. Open your signed-in profile and request a new link. ${link}`, true);
-        return textResult(unavailable(undefined, ur), true);
+    if (isVerify) {
+        if (result.status === 'linked') return progressMenu(ur, true);
+        if (result.status === 'already_linked') return verificationReply(ur, link,
+            'This number belongs to another TestTayar account. Disconnect it there before verifying it here.');
+        if (result.status === 'invalid') return verificationReply(ur, link,
+            'This link is invalid or expired for this number. Get a new verification message from your profile.');
+        return privateButtons(unavailable(undefined, ur), verifyNav);
     }
-    if (result.status === 'not_linked') return textResult(ur ?
-        `Profile mein apna WhatsApp number save aur verify karein: ${link}` : `Save and verify your own WhatsApp number in your signed-in profile: ${link}`, true);
-    if (result.status !== 'linked') return textResult(unavailable(undefined, ur), true);
+    if (result.status === 'not_linked') return verificationReply(ur, link, job.action === 'check_link'
+        ? (ur ? 'Is number ki verification abhi baqi hai.' : 'This number hasn’t been verified yet.') : '');
+    if (result.status !== 'linked') return privateButtons(unavailable(undefined, ur));
+    if (job.action === 'progress_menu' || job.action === 'check_link') {
+        return progressMenu(ur, job.action === 'check_link');
+    }
     if (job.action === 'certificates') {
-        if (!Array.isArray(result.items)) return textResult(unavailable(undefined, ur), true);
-        const items = result.items.slice(0, 3).map(item => [clean(item.mode, 45), metric('WPM', item.wpm), metric('Accuracy', item.accuracy, '%'),
-            displayDate(item.issuedAt), signedInLink(item.url)].filter(Boolean).join(' · ')).filter(Boolean);
-        return textResult([...(items.length ? items : [ur ? 'Abhi koi certificate nahi mila.' : 'You have no certificates yet.']), protectedLink(result.url)].join('\n'), true);
+        if (!Array.isArray(result.items)) return privateButtons(unavailable(undefined, ur));
+        const items = result.items.slice(0, 3).map(item => {
+            const details = [clean(item.mode, 45), metric('WPM', item.wpm), metric('Accuracy', item.accuracy, '%'),
+                displayDate(item.issuedAt)].filter(Boolean).join(' · ');
+            return [details, signedInLink(item.url)].filter(Boolean).join('\n');
+        }).filter(Boolean);
+        return privateButtons(['*My Certificates*', ...(items.length ? items :
+            [ur ? 'Abhi koi certificate nahi mila.' : 'You have no certificates yet.']), protectedLink(result.url)].join('\n\n'));
     }
     const typing = result.latestTyping;
     const quiz = result.latestQuiz;
     const byMetric = {
-        wpm: [metric(ur ? 'Behtareen typing speed' : 'Best typing speed', result.bestWpm, ' WPM')],
+        wpm: result.totalTypingAttempts === 0 ? [] : [
+            metric(ur ? 'Behtareen typing speed' : 'Best typing speed', result.bestWpm, ' WPM'),
+            metric('Latest typing speed', typing?.wpm, ' WPM'), metric('Latest accuracy', typing?.accuracy, '%'), signedInLink(typing?.url)
+        ],
         accuracy: [metric('Average accuracy', result.averageAccuracy, '%')],
         streak: [metric('Current streak', result.currentStreak)],
         mistakes: [metric('Saved mistakes', result.savedMistakes)],
@@ -301,7 +400,9 @@ async function accountReply(job, sender, code, ur, bridge) {
             metric('Typing attempts', result.totalTypingAttempts), metric('MCQs solved', result.totalMcqsSolved), metric('Current streak', result.currentStreak)]
     };
     const metrics = (byMetric[job.query] || byMetric.overview).filter(Boolean);
-    return textResult([...(metrics.length ? metrics : [ur ? 'Abhi is metric ka result nahi mila.' : 'No result is available for this metric yet.']), protectedLink(result.url)].join('\n'), true);
+    const heading = { wpm: 'My Typing Speed', quiz: 'My Latest Quiz' }[job.query] || 'My Progress';
+    const empty = ur ? 'Abhi koi result nahi mila.' : 'You have no saved results for this yet.';
+    return privateButtons(['*' + heading + '*', (metrics.length ? metrics : [empty]).join('\n'), protectedLink(result.url)].join('\n\n'));
 }
 
 export async function buildStudyReply(job, sender, previous, code, bridge = callBridge, readQuestions = getStudyQuestions) {
@@ -315,16 +416,25 @@ export async function buildStudyReply(job, sender, previous, code, bridge = call
             '*Preparation notes and PDFs*\nSend Sami the name of your exam, post or department.\n*0318 2402515*',
             'Chat with Sami', support);
         case 'sample_mcqs': return sampleQuestions(job.query, readQuestions);
-        case 'find': return textResult(ur ? 'Exam, subject ya year bhejein. Misal: WAPDA computer past papers.' : 'Send an exam, subject, or year. Example: WAPDA computer past papers.');
+        case 'find': return studyMaterial(ur);
+        case 'subjects': return subjectMenu(ur);
+        case 'directory': {
+            if (!Object.hasOwn(directory, job.query)) return studyMaterial(ur);
+            const [title, path, label] = directory[job.query];
+            return withUrl(bold(title, 40), label, home + path);
+        }
         case 'search':
         case 'navigate': return searchReply(job.action, job.query, previous, ur, bridge);
         case 'current_affairs': return affairsReply(job.query, ur, bridge);
-        case 'progress_menu': return textResult(ur ? '“meri typing speed”, “latest quiz” ya “certificate” bhejein.' : 'Ask for “my typing speed”, “latest quiz”, or “certificate”.');
+        case 'progress_menu':
+        case 'check_link':
         case 'progress':
         case 'certificates':
         case 'verify': return accountReply(job, sender, code, ur, bridge);
-        case 'account': return textResult(ur ? `Sign in ke baad profile mein apna number save aur verify karein. ${profile}\nMadad: ${support}` :
-            `Sign in to TestTayar, then save and verify your own number in your profile. ${profile}\nHelp: ${support}`);
+        case 'account': return withButtons(['*Account help*', 'Sign in: ' + home + '/login',
+            'Reset password: ' + home + '/forgot-password',
+            'Manage your WhatsApp number: ' + profile].join('\n\n'),
+            [['tt_check_link', 'Check verification'], ['handoff', 'Talk to support'], mainMenu]);
         case 'app': {
             const candidate = process.env.TESTTAYAR_UPTODOWN_URL || '';
             let mirror = '';
@@ -337,6 +447,6 @@ export async function buildStudyReply(job, sender, previous, code, bridge = call
         }
         case 'handoff': return textResult(ur ? `Aap ka chat team ke liye mark kar diya hai. Support se yahan rabta karein: ${support}` :
             `I’ve flagged this chat for our team. You can also contact support here: ${support}`);
-        default: return textResult(unavailable(undefined, ur));
+        default: return withButtons(unavailable(undefined, ur));
     }
 }

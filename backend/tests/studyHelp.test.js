@@ -108,9 +108,9 @@ test('account responses use the envelope sender and recheck linkage on every loo
     const certificates = studyInput(textMessage('certificate'));
     assert.match((await buildStudyReply(certificates, sender, null, null, bridge)).text, /results\/c1/);
     linked = other;
-    assert.match((await buildStudyReply(certificates, sender, null, null, bridge)).text, /Save and verify/);
+    assert.match((await buildStudyReply(certificates, sender, null, null, bridge)).text, /Verify your WhatsApp number/);
     linked = undefined;
-    assert.match((await buildStudyReply(certificates, other, null, null, bridge)).text, /Save and verify/);
+    assert.match((await buildStudyReply(certificates, other, null, null, bridge)).text, /Verify your WhatsApp number/);
     assert.equal(calls, 8);
 });
 
@@ -231,13 +231,14 @@ test('operator resume invalidates old jobs and clears the handoff without touchi
     await updateSupportState(req, { json(result) { assert.deepEqual(result, { supportState: 'bot' }); } });
 });
 
-test('a rejected Flow falls back to list and text only after definite rejections', async t => {
+test('native list falls back to Flow and text only after definite rejections', async t => {
     const now = Date.now();
     process.env.TESTTAYAR_FLOW_ID = '9999';
     t.after(() => { delete process.env.TESTTAYAR_FLOW_ID; });
     const contact = { supportState: 'bot' };
     t.mock.method(Contact, 'findOne', () => ({ select: () => ({ lean: async () => contact }) }));
     t.mock.method(Plan, 'exists', async () => true);
+    t.mock.method(Contact, 'updateOne', async () => ({}));
     const types = [];
     t.mock.method(axios, 'create', () => ({ request: async ({ data }) => {
         types.push(data.interactive?.type || data.type);
@@ -249,14 +250,14 @@ test('a rejected Flow falls back to list and text only after definite rejections
     const plan = { _id: 'fixture', expiresAt: new Date(now + 10000), study: { action: 'menu', receivedAt: new Date(now - 100) } };
     const result = await processStudyReply(plan, { phone: sender, claimId: 'claim' }, {}, async () => {});
     assert.equal(result.state, 'accepted');
-    assert.deepEqual(types, ['flow', 'list', 'text']);
+    assert.deepEqual(types, ['list', 'flow', 'text']);
 });
 
 test('Flow and list use the same six menu routes and the list fits WhatsApp limits', () => {
     process.env.TESTTAYAR_FLOW_ID = '9999';
     const reply = menuReply('en');
     delete process.env.TESTTAYAR_FLOW_ID;
-    const [flow, list] = reply.interactiveChoices;
+    const [list, flow] = reply.interactiveChoices;
     assert.equal(flow.action.parameters.flow_action_payload.screen, 'STUDY_HELP');
     const rows = list.action.sections.flatMap(section => section.rows);
     assert.deepEqual(rows.map(row => row.id), studyOptions.map(([id]) => id));
@@ -278,7 +279,8 @@ test('reported WhatsApp messages open the right actions and keep pagination on t
     for (const prompt of ['preparation notes chia', 'PDF chahiye', 'tyari ke notes bhejo']) {
         const reply = await buildStudyReply(open(prompt), sender);
         assert.match(reply.text, /0318 2402515/);
-        assert.equal(reply.interactiveChoices[0].action.parameters.url, 'https://wa.me/923182402515');
+        assert.match(reply.interactiveChoices[0].body.text, /https:\/\/wa.me\/923182402515/);
+        assert.equal(reply.interactiveChoices[0].action.buttons[0].reply.title, 'Main Menu');
     }
     const english = await buildStudyReply(open('search kro English ky mcqs do'), sender, null, null, undefined, async slug => {
         assert.equal(slug, 'english');
@@ -300,4 +302,54 @@ test('reported WhatsApp messages open the right actions and keep pagination on t
     const previous = await buildStudyReply(tap('tt_previous'), sender, second.context, null, bridge);
     assert.match(previous.text, /ECP Guide/);
     assert.deepEqual(queries, Array(3).fill('ECP English past papers 2024'));
+});
+
+
+test('screenshot flow returns tappable options for verification, progress and the main menu', async () => {
+    const tap = (type, id) => studyInput({ type: 'interactive', interactive: { type, [type]: { id } } });
+    const rows = reply => reply.interactiveChoices[0].action.sections.flatMap(section => section.rows);
+    const buttons = reply => reply.interactiveChoices[0].action.buttons.map(button => button.reply.title);
+    const requests = [];
+    let linked = false;
+    const bridge = async request => {
+        requests.push(request);
+        if (!linked && request.action !== 'verify') return { data: { status: 'not_linked' } };
+        if (request.action === 'verify') linked = true;
+        return { data: { status: 'linked', bestWpm: 44, latestTyping: { wpm: 40, accuracy: 95 },
+            latestQuiz: { correct: 9, total: 10 }, items: [] } };
+    };
+    const run = job => buildStudyReply(job, sender, null, code, bridge);
+    const menu = await run(tap('button_reply', 'tt_menu'));
+    assert.equal(menu.interactiveChoices[0].action.button, 'Open Main Menu');
+    const progress = rows(menu).find(row => row.id === 'progress_menu');
+    const verify = await run(tap('list_reply', progress.id));
+    assert.deepEqual(buttons(verify), ['Check verification', 'Main Menu']);
+    assert.equal(verify.privateReply, true);
+    assert.match(verify.text, /profile#whatsapp/);
+    const stillPending = await run(studyInput(textMessage('done')));
+    assert.match(stillPending.text, /hasn’t been verified/);
+    assert.ok(requests.every(request => request.action === 'progress' && request.sender === sender));
+    const linkedReply = await run(studyInput(textMessage('LINK ' + code)));
+    const linkedCheck = await run(tap('button_reply', 'tt_check_link'));
+    assert.deepEqual(rows(linkedReply).map(row => row.title), ['Typing Speed', 'Latest Quiz', 'Certificates', 'Main Menu']);
+    assert.deepEqual(rows(linkedReply), rows(linkedCheck));
+    assert.equal(linkedReply.privateReply, true);
+    assert.doesNotMatch(linkedReply.text, /Ask for/);
+    const typing = await run(tap('list_reply', 'tt_typing'));
+    assert.match(typing.text, /44 WPM/);
+    assert.match(typing.text, /40 WPM/);
+    assert.deepEqual(buttons(typing), ['Progress Menu', 'Main Menu']);
+    assert.match((await run(tap('list_reply', 'tt_quiz'))).text, /9\/10/);
+    assert.match((await run(tap('list_reply', 'tt_certificates'))).text, /no certificates yet/);
+    assert.equal((await run(tap('list_reply', 'tt_menu'))).interactiveChoices[0].action.button, 'Open Main Menu');
+    const app = await run(tap('list_reply', 'app'));
+    assert.deepEqual(buttons(app), ['Main Menu']);
+    assert.match(app.interactiveChoices[0].body.text, /https:\/\/testtayar.pk\/download/);
+    const find = await run(tap('list_reply', 'find'));
+    assert.ok(rows(find).some(row => row.id === 'tt_subjects'));
+    const subjectList = await run(tap('list_reply', 'tt_subjects'));
+    assert.equal(rows(subjectList).length, 10);
+    assert.deepEqual(tap('list_reply', 'tt_subject_english'), { action: 'sample_mcqs', query: 'English', locale: 'en' });
+    const staleNext = await run(tap('button_reply', 'tt_next'));
+    assert.deepEqual(buttons(staleNext), ['Main Menu']);
 });

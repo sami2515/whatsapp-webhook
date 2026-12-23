@@ -81,7 +81,7 @@ export async function queueStudyHelp(req, change, message, incoming) {
         if (contact.supportState !== 'needs_reply') return true;
     } else if (contactIsPaused(contact) || (contact.supportUpdatedAt && timestamp < contact.supportUpdatedAt)) return true;
 
-    const isPrivate = ['progress', 'certificates', 'verify'].includes(input.action);
+    const isPrivate = ['progress_menu', 'check_link', 'progress', 'certificates', 'verify'].includes(input.action);
     const deadline = Math.min(timestamp.getTime() + serviceWindow,
         isPrivate ? timestamp.getTime() + (input.action === 'verify' ? linkLifetime : privateReplyLifetime) : Infinity);
     if (deadline <= now) return true;
@@ -154,11 +154,12 @@ export async function processStudyReply(plan, recipient, io, saveMessage) {
                     type: interactive ? 'interactive' : 'text',
                     text: reply.privateReply ? '[Private TestTayar reply sent]' : reply.text.slice(0, 4096)
                 }, plan, recipient, io);
-                if (reply.context) await Contact.updateOne({
+                const resetSearch = ['menu', 'search'].includes(plan.study.action) && !reply.context;
+                if (reply.context || resetSearch) await Contact.updateOne({
                     phone: recipient.phone, supportRevision: plan.study.revision ?? null,
                     $or: [{ 'studyContext.at': null }, { 'studyContext.at': { $lte: plan.study.receivedAt } }]
                 }, { $set: { studyContext: {
-                    ...reply.context, at: plan.study.receivedAt, expiresAt: new Date(Date.now() + contextLifetime)
+                    ...reply.context, at: plan.study.receivedAt, expiresAt: resetSearch ? new Date(0) : new Date(Date.now() + contextLifetime)
                 } } });
                 return { state: 'accepted', messageId: sent.messageId };
             } catch {
