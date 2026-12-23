@@ -241,7 +241,11 @@
 .support-badge.agent { background: #e2eefc; color: #173d70; }
 .support-badge.resolved { background: #dcf3e4; color: #174e36; }
 .support-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; }
-.service-window { color: var(--muted); }
+.service-window { color: var(--muted); font-weight: 600; }
+.support-controls .text-button { min-height: 38px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 10px; font-weight: 700; }
+.support-controls .text-button:first-of-type { color: #fff; background: #176950; border-color: #176950; }
+.support-controls .text-button:first-of-type:hover:not(:disabled) { background: #125640; }
+.support-controls .text-button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .inbox-filters { flex-wrap: wrap; }
 @media (prefers-color-scheme: dark) {
   .workspace { --ink: #e3eee8; --muted: #adcbc0; --line: #3d5950; --brand: #8bdfc3; --brand-hover: #226b57; --ground: #15251f; }

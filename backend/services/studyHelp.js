@@ -6,12 +6,12 @@ const profile = home + '/profile';
 const support = 'https://wa.me/923182402515';
 
 export const studyOptions = [
-    ['find', 'Find MCQs or past papers', 'Search by exam, subject, or year'],
+    ['find', 'Find study material', 'Search MCQs, past papers and guides by exam or subject'],
     ['current_affairs', 'Latest Current Affairs', 'Read recent questions from TestTayar'],
-    ['progress_menu', 'Progress & certificates', 'View your study results and certificates'],
-    ['account', 'Login & account help', 'Link your number or get login help'],
-    ['app', 'Get the Android app', 'Open TestTayar downloads'],
-    ['handoff', 'Talk to support', 'Ask for a human reply']
+    ['progress_menu', 'Progress & certificates', 'See typing speed, quiz results and earned certificates'],
+    ['account', 'Account help', 'Sign in, reset your password or connect WhatsApp'],
+    ['app', 'Get the Android app', 'Download from TestTayar or Uptodown'],
+    ['handoff', 'Talk to support', 'Get help from the TestTayar team']
 ];
 const optionIds = new Set(studyOptions.map(([id]) => id));
 const subjects = [
@@ -51,7 +51,8 @@ export function studyInput(message) {
         }
         return optionIds.has(action) ? { action, locale: 'en' } : null;
     }
-    const trimmed = redactLink(text).trim();
+    const trimmed = redactLink(text).trim()
+        .replace(/^Study help\r?\nPage: https:\/\/testtayar\.pk\/[^\s]+$/i, 'Study help');
     if (!trimmed) return null;
     const query = trimmed.slice(0, 300);
     const chosen = query.toLowerCase();
@@ -86,17 +87,22 @@ export function studyInput(message) {
 }
 
 export function menuReply(locale) {
-    const text = locale === 'ur' ? 'TestTayar Study Help — aik option chunain ya apna sawal likhein.' :
-        'TestTayar Study Help — choose an option or type your question.';
-    const fallback = text + '\n\n' + studyOptions.map(([, title], i) => `${i + 1}. ${title}`).join('\n');
-    const list = { type: 'list', body: { text }, action: {
-        button: locale === 'ur' ? 'Options dekhein' : 'Open menu',
-        sections: [{ title: 'Study & support', rows: studyOptions.map(([id, title, description]) => ({ id, title, description })) }]
+    const text = locale === 'ur' ? 'Papers, MCQs ya apni progress dekhne ke liye menu kholein. Aap apna sawal bhi likh sakte hain.' :
+        'Find exam material, check your progress or get help from the TestTayar team. Open the menu or type your question.';
+    const fallback = '*TestTayar Study Help*\n\n' + text + '\n\n' + studyOptions.map(([, title], i) => `${i + 1}. ${title}`).join('\n');
+    const rows = studyOptions.map(([id, title, description]) => ({ id, title, description }));
+    const header = { type: 'text', text: 'TestTayar Study Help' };
+    const list = { type: 'list', header, body: { text }, action: {
+        button: locale === 'ur' ? 'Menu kholein' : 'Explore Study Help',
+        sections: [
+            { title: locale === 'ur' ? 'Tayari' : 'Exam preparation', rows: rows.slice(0, 2) },
+            { title: locale === 'ur' ? 'Account aur madad' : 'Account & support', rows: rows.slice(2) }
+        ]
     } };
     const flowId = process.env.TESTTAYAR_FLOW_ID;
-    const flow = /^\d+$/.test(flowId || '') ? { type: 'flow', body: { text }, action: {
+    const flow = /^\d+$/.test(flowId || '') ? { type: 'flow', header, body: { text }, action: {
         name: 'flow', parameters: {
-            flow_message_version: '3', flow_id: flowId, flow_cta: 'Study Help', flow_token: randomUUID(),
+            flow_message_version: '3', flow_id: flowId, flow_cta: 'Explore Study Help', flow_token: randomUUID(),
             flow_action: 'navigate', flow_action_payload: { screen: 'STUDY_HELP' }
         }
     } } : null;
@@ -186,7 +192,8 @@ async function accountReply(job, sender, code, ur, bridge) {
     const result = response.data;
     const link = protectedLink(result.profileUrl);
     if (job.action === 'verify') {
-        if (result.status === 'linked' || result.status === 'already_linked') return textResult(`Your WhatsApp number is linked. Try “my typing speed” or “certificate”. ${link}`, true);
+        if (result.status === 'linked') return textResult(`Your WhatsApp number is linked. Try “my typing speed” or “certificate”. ${link}`, true);
+        if (result.status === 'already_linked') return textResult('This number is connected to another TestTayar account. Disconnect it from that account before verifying here.', true);
         if (result.status === 'invalid') return textResult(`This link is invalid or expired for this number. Open your signed-in profile and request a new link. ${link}`, true);
         return textResult(unavailable(undefined, ur), true);
     }
@@ -207,7 +214,8 @@ async function accountReply(job, sender, code, ur, bridge) {
         streak: [metric('Current streak', result.currentStreak)],
         mistakes: [metric('Saved mistakes', result.savedMistakes)],
         typing: [metric('Latest typing', typing?.wpm, ' WPM'), metric('Accuracy', typing?.accuracy, '%'), signedInLink(typing?.url)],
-        quiz: [metric('Latest quiz score', quiz?.score), signedInLink(quiz?.url)],
+        quiz: [number(quiz?.correct) !== null && number(quiz?.total) !== null
+            ? 'Latest quiz score: ' + quiz.correct + '/' + quiz.total : metric('Latest quiz score', quiz?.score), signedInLink(quiz?.url)],
         overview: [clean(result.targetExam, 80), metric('Best typing', result.bestWpm, ' WPM'), metric('Average accuracy', result.averageAccuracy, '%'),
             metric('Typing attempts', result.totalTypingAttempts), metric('MCQs solved', result.totalMcqsSolved), metric('Current streak', result.currentStreak)]
     };

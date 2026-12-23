@@ -15,6 +15,7 @@ export const escalationWords = new Set(['agent', 'human']);
 const escalationText = '\n\nReply AGENT to request a person.';
 export const workerEnabled = () => process.env.OUTBOUND_WORKER_ENABLED === 'true' &&
     Boolean(process.env.DASHBOARD_PASSWORD && process.env.META_APP_SECRET);
+const studyWorkerEnabled = () => studyEnabled() && Boolean(process.env.DASHBOARD_PASSWORD && process.env.META_APP_SECRET);
 export const normalizeKeyword = text => String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 export function templateFingerprint(template) {
@@ -165,11 +166,14 @@ async function saveWorkerMessage(sent, fields, plan, recipient, io) {
 }
 
 export async function processOutboundQueue(io, now = new Date()) {
-    if (mongoose.connection.readyState !== 1) return;
-    await Plan.updateMany({ recipients: { $elemMatch: { state: 'sending', claimedAt: { $lt: new Date(now.getTime() - 300000) } } } }, {
+    const otherJobsEnabled = workerEnabled();
+    const studyJobsEnabled = studyWorkerEnabled();
+    if (mongoose.connection.readyState !== 1 || (!otherJobsEnabled && !studyJobsEnabled)) return;
+    const scope = otherJobsEnabled ? {} : { kind: 'study_help' };
+    await Plan.updateMany({ ...scope, recipients: { $elemMatch: { state: 'sending', claimedAt: { $lt: new Date(now.getTime() - 300000) } } } }, {
         $set: { 'recipients.$[stale].state': 'review', 'recipients.$[stale].error': 'Worker interrupted. Check delivery before sending again.' }
     }, { arrayFilters: [{ 'stale.state': 'sending', 'stale.claimedAt': { $lt: new Date(now.getTime() - 300000) } }] });
-    await Plan.updateMany({ state: { $in: ['scheduled', 'paused'] }, expiresAt: { $lte: now } }, {
+    await Plan.updateMany({ ...scope, state: { $in: ['scheduled', 'paused'] }, expiresAt: { $lte: now } }, {
         $set: { state: 'completed', 'recipients.$[queued].state': 'skipped', 'recipients.$[queued].error': 'Send window expired.' }
     }, { arrayFilters: [{ 'queued.state': 'queued' }] });
 
@@ -180,8 +184,8 @@ export async function processOutboundQueue(io, now = new Date()) {
     const claim = kind => Plan.findOneAndUpdate({ ...ready, ...kind }, { $set: {
         'recipients.$.state': 'sending', 'recipients.$.claimId': claimId, 'recipients.$.claimedAt': now
     } }, { new: true, sort: { runAt: 1, _id: 1 } }).lean();
-    const study = studyEnabled() ? await claim({ kind: 'study_help' }) : null;
-    const plan = study || await claim({ kind: { $ne: 'study_help' } });
+    const study = studyJobsEnabled ? await claim({ kind: 'study_help' }) : null;
+    const plan = study || (otherJobsEnabled ? await claim({ kind: { $ne: 'study_help' } }) : null);
     if (plan) {
         const recipient = plan.recipients.find(job => job.claimId === claimId);
         let result;
@@ -196,12 +200,12 @@ export async function processOutboundQueue(io, now = new Date()) {
         });
     }
     await Plan.updateMany({
-        state: 'scheduled', runAt: { $lte: now }, 'recipients.state': { $nin: ['queued', 'sending'] }
+        ...scope, state: 'scheduled', runAt: { $lte: now }, 'recipients.state': { $nin: ['queued', 'sending'] }
     }, { $set: { state: 'completed' } });
 }
 
 export function startOutboundWorker(io) {
-    if (!workerEnabled()) return;
+    if (!workerEnabled() && !studyWorkerEnabled()) return;
     let running = false;
     let lastCleanup = 0;
     const timer = setInterval(async () => {

@@ -15,25 +15,55 @@
             "name": "form",
             "children": [
               {
+                "type": "TextHeading",
+                "text": "How can we help?"
+              },
+              {
                 "type": "RadioButtonsGroup",
-                "label": "How can we help?",
+                "label": "Choose a topic",
                 "name": "choice",
                 "required": true,
                 "data-source": [
-                  { "id": "find", "title": "Find MCQs or past papers" },
-                  { "id": "current_affairs", "title": "Latest Current Affairs" },
-                  { "id": "progress_menu", "title": "My progress & certificates" },
-                  { "id": "account", "title": "Login & account help" },
-                  { "id": "app", "title": "Get the Android app" },
-                  { "id": "handoff", "title": "Talk to support" }
+                  {
+                    "id": "find",
+                    "title": "Find study material",
+                    "description": "MCQs, past papers and exam guides"
+                  },
+                  {
+                    "id": "current_affairs",
+                    "title": "Latest Current Affairs",
+                    "description": "Recent questions with answers"
+                  },
+                  {
+                    "id": "progress_menu",
+                    "title": "Progress & certificates",
+                    "description": "Your typing and quiz results"
+                  },
+                  {
+                    "id": "account",
+                    "title": "Account help",
+                    "description": "Sign in, reset a password or link WhatsApp"
+                  },
+                  {
+                    "id": "app",
+                    "title": "Get the Android app",
+                    "description": "Official APK and Uptodown"
+                  },
+                  {
+                    "id": "handoff",
+                    "title": "Talk to support",
+                    "description": "Reach the TestTayar team"
+                  }
                 ]
               },
               {
                 "type": "Footer",
-                "label": "Continue in chat",
+                "label": "Continue in WhatsApp",
                 "on-click-action": {
                   "name": "complete",
-                  "payload": { "choice": "${form.choice}" }
+                  "payload": {
+                    "choice": "${form.choice}"
+                  }
                 }
               }
             ]

@@ -258,8 +258,10 @@ test('Flow and list use the same six menu routes and the list fits WhatsApp limi
     delete process.env.TESTTAYAR_FLOW_ID;
     const [flow, list] = reply.interactiveChoices;
     assert.equal(flow.action.parameters.flow_action_payload.screen, 'STUDY_HELP');
-    const rows = list.action.sections[0].rows;
+    const rows = list.action.sections.flatMap(section => section.rows);
     assert.deepEqual(rows.map(row => row.id), studyOptions.map(([id]) => id));
-    assert.ok(rows.every(row => row.title.length <= 24));
+    assert.ok(rows.every(row => row.title.length <= 24 && row.description.length <= 72));
+    assert.ok(list.action.button.length <= 20);
+    assert.equal(list.header.text, "TestTayar Study Help");
     assert.equal(studyInput({ type: 'interactive', interactive: { type: 'nfm_reply', nfm_reply: { response_json: '{"choice":"handoff"}' } } }).action, 'handoff');
 });
