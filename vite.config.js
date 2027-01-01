@@ -24,9 +24,9 @@ export default defineConfig({
         'notification-badge-96.png'
       ],
       manifest: {
-        name: 'WhatsApp Admin',
-        short_name: 'WA Admin',
-        description: 'Manage WhatsApp API Conversations',
+        name: 'TestTayar Admin',
+        short_name: 'TestTayar Admin',
+        description: 'Staff workspace for the TestTayar WhatsApp inbox',
         theme_color: '#111b21',
         background_color: '#111b21',
         display: 'standalone',

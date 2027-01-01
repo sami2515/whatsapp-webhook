@@ -1,11 +1,19 @@
 import axios from 'axios';
 import { io } from 'socket.io-client';
+import vercelConfig from '../../vercel.json';
 
-const apiBase = import.meta.env.VITE_API_BASE_URL || '/api/messages';
+function configuredEndpoint(value) {
+    const endpoint = value?.trim();
+    return import.meta.env.DEV || !/^(?:http|ws):\/\//i.test(endpoint || '') ? endpoint : undefined;
+}
+
+const deployedSocketOrigin = window.location.hostname === 'whatsapp-webhook-three-ashy.vercel.app'
+    ? new URL(vercelConfig.rewrites[0].destination).origin : undefined;
+const apiBase = configuredEndpoint(import.meta.env.VITE_API_BASE_URL) || '/api/messages';
 const api = axios.create({ baseURL: apiBase, timeout: 25000 });
-const socketUrl = import.meta.env.VITE_SOCKET_URL || (
+const socketUrl = configuredEndpoint(import.meta.env.VITE_SOCKET_URL) || (
     /^https?:\/\//i.test(apiBase) ? new URL(apiBase).origin :
-        import.meta.env.DEV ? 'http://localhost:5000' : undefined
+        import.meta.env.DEV ? 'http://localhost:5000' : deployedSocketOrigin
 );
 const authKey = 'whatsapp_dashboard_password';
 const password = () => sessionStorage.getItem(authKey) || '';

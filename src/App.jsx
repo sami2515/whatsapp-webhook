@@ -26,7 +26,7 @@ export default function App() {
       } else if (error.response?.status === 401) {
         setSession({ state: 'offline', error: 'The hosting provider blocked the API request. Refresh the page and complete the hosting sign-in.' });
       } else {
-        setSession({ state: 'offline', error: errorText(error, 'Unable to reach WhatsApp Live.') });
+        setSession({ state: 'offline', error: errorText(error, 'Unable to reach TestTayar Admin.') });
       }
     }
   }, []);
@@ -43,7 +43,7 @@ export default function App() {
   } : undefined} />;
 
   return <main className="login-container">
-    <form className="login-form" onSubmit={async event => {
+    <form className="login-form" method="post" onSubmit={async event => {
       event.preventDefault();
       if (busy) return;
       const candidate = session.state === 'locked' ? new FormData(event.currentTarget).get('password') : undefined;
@@ -51,9 +51,13 @@ export default function App() {
       await check(typeof candidate === 'string' ? candidate : undefined);
       setBusy(false);
     }}>
-      <h2>WhatsApp Live</h2>
-      {session.state === 'checking' && <p>Connecting to your workspace…</p>}
-      {session.state === 'locked' && <input name="password" aria-label="Dashboard password" type="password" autoComplete="current-password" placeholder="Dashboard password" required />}
+      <h1>TestTayar Admin</h1>
+      <p>Staff access to the TestTayar WhatsApp inbox.</p>
+      {session.state === 'checking' && <p role="status">Connecting to your workspace…</p>}
+      {session.state === 'locked' && <label className="login-password">
+        TestTayar dashboard password
+        <input name="password" type="password" autoComplete="current-password" required />
+      </label>}
       {session.error && <p className="error-text" role="alert">{session.error}</p>}
       {session.state !== 'checking' && <button disabled={busy}>{busy ? 'Connecting…' : session.state === 'locked' ? 'Sign in' : 'Try again'}</button>}
     </form>

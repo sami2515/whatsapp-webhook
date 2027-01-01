@@ -1,4 +1,4 @@
-# WhatsApp Live
+# TestTayar Admin
 
 React dashboard, Express API, MongoDB storage, Socket.io live updates, and Meta WhatsApp Cloud API sending.
 
@@ -26,6 +26,8 @@ Install frontend dependencies with `npm install`, then use `npm run dev` or `npm
 - `VITE_SOCKET_URL`: public HTTPS origin of the Express/Socket.io server, such as `https://api.example.com`. Proxy `/socket.io/` through to Express with the WebSocket upgrade headers intact. The `/api` rewrite in `vercel.json` only handles API requests.
 
 Both values are embedded when Vite builds the frontend, so rebuild and redeploy after changing them. Point the Vercel API rewrite at the same HTTPS backend or set `VITE_API_BASE_URL` to its HTTPS API base. Remove the old plaintext proxy route and restrict public access to VPS port 5000 after the HTTPS reverse proxy is working. Point Meta directly at the signed HTTPS webhook on the VPS so the Vercel login does not interrupt delivery. For local development Vite proxies `/api` to port 5000 and connects directly to Socket.io on that port.
+
+The production deployment at `whatsapp-webhook-three-ashy.vercel.app` rewrites `/api` to the VPS over HTTPS and connects to Socket.io directly at that HTTPS origin. Nginx proxies both paths to Express on loopback port 5000. Certbot manages the short-lived Let's Encrypt IP certificate and reloads Nginx after renewal. Keep port 80 available for the ACME challenge and port 443 available for HTTPS. To check renewal on the VPS, run `sudo /snap/bin/certbot renew --dry-run`.
 
 ## Meta webhook
 

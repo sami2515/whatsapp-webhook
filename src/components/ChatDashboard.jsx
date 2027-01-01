@@ -400,7 +400,7 @@ export default function ChatDashboard({ onLogout }) {
 
   return <div className="workspace">
     <header className="workspace-header">
-      <div className="brand"><span className="brand-mark">W</span><strong>WhatsApp Live</strong></div>
+      <div className="brand"><span className="brand-mark" aria-hidden="true">T</span><strong>TestTayar Admin</strong></div>
       <nav aria-label="Workspace">
         {['Inbox', 'Templates', 'Contacts', 'Campaigns', 'Automations', 'Business'].map(name => <button key={name}
           className={page === name.toLowerCase() ? 'current' : ''}

@@ -34,22 +34,25 @@ self.addEventListener('push', function (event) {
 self.addEventListener('notificationclick', function (event) {
     event.notification.close();
 
-    let urlToOpen = '/';
-    if (event.notification.data && event.notification.data.url) {
-        urlToOpen = event.notification.data.url;
+    const origin = self.location.origin;
+    let destination = new URL('/', origin);
+    try {
+        const candidate = new URL(event.notification.data?.url || '/', origin);
+        if (candidate.origin === origin && candidate.protocol === self.location.protocol) destination = candidate;
+    } catch {
+        // An invalid notification URL opens the inbox instead.
     }
-    const absoluteUrl = new URL(urlToOpen, self.location.origin).href;
 
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clientList) {
             for (let i = 0; i < clientList.length; i++) {
                 const client = clientList[i];
-                if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+                if (new URL(client.url).origin === origin && 'focus' in client) {
                     return client.focus();
                 }
             }
             if (clients.openWindow) {
-                return clients.openWindow(absoluteUrl);
+                return clients.openWindow(destination.href);
             }
         })
     );

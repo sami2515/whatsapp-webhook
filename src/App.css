@@ -12,9 +12,9 @@ body {
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 100vh;
-  width: 100vw;
-  background-image: linear-gradient(180deg, #00a884 0%, #00a884 130px, #e3e1df 130px, #e3e1df 100%);
+  min-height: 100vh;
+  padding: 24px;
+  background: #f1f4fa;
 }
 
 .login-form {
@@ -25,19 +25,27 @@ body {
   display: flex;
   flex-direction: column;
   gap: 15px;
-  width: 300px;
-  text-align: center;
+  width: min(100%, 400px);
+  border: 1px solid #dce3f0;
 }
 
-.login-form h2 {
+.login-form h1 {
   margin: 0;
-  color: #111b21;
+  color: #17233b;
 }
 
 .login-form p {
-  color: #667781;
+  color: #495875;
   font-size: 14px;
-  margin-top: 5px;
+  margin: 0;
+}
+
+.login-password {
+  display: grid;
+  gap: 8px;
+  color: #17233b;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .login-form input {
@@ -48,13 +56,15 @@ body {
   font-size: 14px;
 }
 
-.login-form input:focus {
-  border-color: #00a884;
+.login-form input:focus-visible,
+.login-form button:focus-visible {
+  outline: 2px solid #3254ad;
+  outline-offset: 2px;
 }
 
 .login-form button {
   padding: 12px;
-  background-color: #00a884;
+  background-color: #244799;
   color: white;
   border: none;
   border-radius: 8px;
@@ -65,7 +75,7 @@ body {
 }
 
 .login-form button:hover {
-  background-color: #008f6f;
+  background-color: #1d3877;
 }
 
 .error-text {
